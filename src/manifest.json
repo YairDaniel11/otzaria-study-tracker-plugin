@@ -31,6 +31,9 @@
     "startup": {
       "activationEvents": ["app.startup"]
     },
+    "background": {
+      "entrypoint": "background.html"
+    },
     "toolTab": {
       "title": "מעקב לימוד +",
       "iconName": "book_clock_24_regular",

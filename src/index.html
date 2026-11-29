@@ -446,6 +446,7 @@ img, svg, canvas { max-width: 100%; }
           <button class="btn-secondary" id="map-view-toggle-btn" style="font-size:0.78em;padding:7px 10px;display:flex;align-items:center;gap:5px;" onclick="toggleMapGridView()" title="החלף תצוגה"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M3.75 3.5A.75.75 0 004 4.25V19.75c0 .414.336.75.75.75h15.5a.75.75 0 000-1.5H4.75V4.25a.75.75 0 00-.75-.75h-1zm4.5 3a.75.75 0 01.75-.75h9.5a.75.75 0 010 1.5h-9.5a.75.75 0 01-.75-.75zm0 4a.75.75 0 01.75-.75h9.5a.75.75 0 010 1.5h-9.5a.75.75 0 01-.75-.75zm0 4a.75.75 0 01.75-.75h6a.75.75 0 010 1.5h-6a.75.75 0 01-.75-.75z"/></svg><span id="map-view-toggle-label">תצוגת רשימה</span></button>
         </div>
         <div class="map-grid" id="map-grid"></div>
+        <div id="map-pager" style="display:none;gap:10px;justify-content:center;padding:10px 0;"></div>
       </div>
       <div class="map-footer"><div id="map-status-label" style="color:var(--color-primary);font-weight:700;"></div></div>
     </div>
@@ -801,7 +802,7 @@ img, svg, canvas { max-width: 100%; }
     </div>
     <div class="input-group" id="txt-import-marker-group">
       <label class="input-label" id="txt-import-marker-label">תג ה-HTML שמסמן פרק</label>
-      <input class="input" type="text" id="txt-import-marker" value="h2" oninput="reparseTxtPreview()" />
+      <input class="input" type="text" id="txt-import-marker" value="h2" oninput="reparseTxtPreviewSoon()" />
     </div>
     <div class="input-hint" id="txt-import-preview" style="min-height:2em;">בחר קובץ כדי לראות תצוגה מקדימה</div>
     <div class="form-row">
@@ -977,6 +978,7 @@ img, svg, canvas { max-width: 100%; }
 <!-- otzaria-i18n:start -->
 <script src="i18n/en.js"></script>
 <script src="i18n/i18n.js"></script>
+<script src="core.js"></script>
 <!-- otzaria-i18n:end -->
 <script>
 'use strict';
@@ -1002,8 +1004,6 @@ function applyTheme(theme){
 }
 
 // ════ DATA ════
-const KEY_PLANS='mlr_plans_v1', KEY_MAP='mlr_map_v1', KEY_TIMER='mlr_timer_v1', KEY_SETTINGS='mlr_settings_v1', KEY_STARTUP_FIRED='mlr_startup_fired_v1';
-let plans=[], mapData={active_tracks:[],current_track:'shas',shas:null,nach:null,mishna:null,grid_view:'circle'};
 let timerData={
   topics:[
     {id:'t1',name:'ש"ס',dailyGoalMin:30,weeklyGoalMin:180,specialDays:{},reminderEnabled:false},
@@ -1013,17 +1013,14 @@ let timerData={
   ],
   sessions:[]
 };
-let settings={showMap:true,dateFormat:'hebrew',excludeFriday:false,excludeShabbat:false,reminders:[],autoTrackReminders:false,autoTrackTime:'20:00',tocTitles:'auto'};
 
 async function loadAll(){
-  try{const r=await Otzaria.call('storage.get',{key:KEY_PLANS});   if(r.success&&r.data)plans=r.data;}catch(e){}
-  try{const r=await Otzaria.call('storage.get',{key:KEY_MAP});if(r.success&&r.data){mapData=r.data;if(!mapData.custom_books)mapData.custom_books=[];rebuildCustomRefs();}}catch(e){}
+  await loadPlans();await loadMapData();
   try{const r=await Otzaria.call('storage.get',{key:KEY_TIMER});if(r.success&&r.data){timerData=r.data;if(timerData.subjects&&!timerData.topics){timerData.topics=timerData.subjects.filter(s=>s!=='אחר').map((s,i)=>({id:'t'+i,name:s,dailyGoalMin:30,weeklyGoalMin:180,specialDays:{},reminderEnabled:false}));timerData.sessions=(timerData.sessions||[]).map(s=>({id:uid(),topicId:null,topicName:s.subject||s.topicName||'',date:s.date,durationSec:s.duration||s.durationSec||0,note:''}));delete timerData.subjects;}}}catch(e){}
-  try{const r=await Otzaria.call('storage.get',{key:KEY_SETTINGS});if(r.success&&r.data)settings={...settings,...r.data};}catch(e){}
+  await loadSettings();
 }
-async function savePlans()   {try{await Otzaria.call('storage.set',{key:KEY_PLANS,   value:plans});}catch(e){}}
-async function saveMap(){try{const clean={};for(const k in mapData)if(!isCustomTrack(k))clean[k]=mapData[k];await Otzaria.call('storage.set',{key:KEY_MAP,value:clean});}catch(e){}}
-async function saveTimer()   {_sessRev++;try{await Otzaria.call('storage.set',{key:KEY_TIMER,   value:timerData});}catch(e){}}
+// השמירות (savePlans/saveMap/saveSettings) וה-loaders המשותפים נמצאים ב-core.js
+function saveTimer(){_sessRev++;return queueSave(KEY_TIMER,()=>timerData);}
 // ── סיכומי זמן לפי יום ונושא: נבנים במעבר אחד על ההיסטוריה ונבנים מחדש רק אחרי שינוי (לא בכל tick) ──
 let _sessRev=0,_sessIdx=null,_sessIdxRev=-1,_sessIdxArr=null,_sessIdxLen=-1;
 function getSessIdx(){
@@ -1043,27 +1040,8 @@ function getSessIdx(){
 function daySec(ds){const d=getSessIdx().get(ds);return d?d.total:0;}
 function dayTopicSec(ds,topicId){const d=getSessIdx().get(ds);return d&&d.byId.get(topicId)||0;}
 function dayTopicsByName(ds,out){const d=getSessIdx().get(ds);if(d)d.byName.forEach((v,k)=>{out[k]=(out[k]||0)+v;});return out;}
-async function saveSettings(){try{await Otzaria.call('storage.set',{key:KEY_SETTINGS,value:settings});}catch(e){}}
 
 // ════ UTILS ════
-function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2,6);}
-function todayStr(){const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
-function localDateStr(d){return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
-function daysBetween(a,b){return Math.round((new Date(b).setHours(0,0,0,0)-new Date(a).setHours(0,0,0,0))/86400000);}
-function isExcludedDay(dayNum){return(settings.excludeFriday&&dayNum===5)||(settings.excludeShabbat&&dayNum===6);}
-function getEffectiveStudyOffset(startDate,toDate){
-  if(!settings.excludeFriday&&!settings.excludeShabbat)return daysBetween(startDate,toDate);
-  // ספירה בלי לולאה לאורך כל התקופה: שבועות שלמים + שארית של עד 6 ימים. חשבון UTC על תאריך קלנדרי — חסין ל-DST.
-  const sp=startDate.split('-'),ep=toDate.split('-');
-  const sUtc=Date.UTC(+sp[0],+sp[1]-1,+sp[2]),eUtc=Date.UTC(+ep[0],+ep[1]-1,+ep[2]);
-  const days=Math.round((eUtc-sUtc)/86400000)+1;
-  if(days<=0)return -1;
-  const perWeek=7-((settings.excludeFriday?1:0)+(settings.excludeShabbat?1:0));
-  let count=Math.floor(days/7)*perWeek;
-  const startDow=new Date(sUtc).getUTCDay();
-  for(let i=0,r=days%7;i<r;i++){if(!isExcludedDay((startDow+i)%7))count++;}
-  return count-1;
-}
 const _hebFmtCache={};
 function _hebFmt(key,opts){return _hebFmtCache[key]||(_hebFmtCache[key]=new Intl.DateTimeFormat('he-IL-u-ca-hebrew',opts));}
 
@@ -1085,15 +1063,6 @@ function updateHebrewDatePreview(){
   if(el) el.textContent=ds?hebrewDate(ds):'';
 }
 
-function intToGematria(num){
-  if(num<=0)return num.toString();
-  const vals=[[400,'ת'],[300,'ש'],[200,'ר'],[100,'ק'],[90,'צ'],[80,'פ'],[70,'ע'],[60,'ס'],[50,'נ'],[40,'מ'],[30,'ל'],[20,'כ'],[10,'י'],[9,'ט'],[8,'ח'],[7,'ז'],[6,'ו'],[5,'ה'],[4,'ד'],[3,'ג'],[2,'ב'],[1,'א']];
-  if(num===15)return 'טו';if(num===16)return 'טז';
-  let r='',n=num%1000;
-  for(const[v,l]of vals)while(n>=v){if(n===15){r+='טו';n=0;}else if(n===16){r+='טז';n=0;}else{r+=l;n-=v;}}
-  return r;
-}
-function unitLabel(ut,cu,n){const m={daf:['דף','דפים'],perek:['פרק','פרקים'],siman:['סימן','סימנים'],custom:[cu||'יחידה',cu||'יחידות']};const p=m[ut]||m.custom;return n===1?p[0]:p[1];}
 const CX_UNIT_PLURAL={'פרק':'פרקים','דף':'דפים','סימן':'סימנים','שער':'שערים','מצוה':'מצוות','הלכה':'הלכות','יחידה':'יחידות'};
 function cxUnitPlural(ul){return CX_UNIT_PLURAL[ul]||(ul+'ות');}
 function fmtDuration(sec){const h=Math.floor(sec/3600),m=Math.floor((sec%3600)/60),s=sec%60;return `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`;}
@@ -1111,11 +1080,10 @@ function goScreen(name){
   if(name==='map')      renderMap();
   if(name==='timer')    renderTimer();
   if(name==='settings') renderSettings();
-  syncTicker();
+  syncTicker();saveRestoreState();
 }
 
 // ════ PLANS LOGIC ════
-function calcRangeForDay(plan,dayOffset){const base=(plan.startOffset||1)-1;const from=base+dayOffset*plan.daily+1;const to=Math.min(base+(dayOffset+1)*plan.daily,plan.total);return{from,to};}
 function calcDoneUnitsUpToToday(plan){const today=todayStr(),offset=getEffectiveStudyOffset(plan.startDate,today);if(offset<0)return 0;const base=(plan.startOffset||1)-1;return Math.min(offset*plan.daily,plan.total-base);}
 function calcStreak(plan){let streak=0,cur=new Date();while(true){const d=cur;const s=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');if(plan.done?.[s]){streak++;cur.setDate(cur.getDate()-1);}else break;}return streak;}
 function calcTotalDays(plan){const days=Math.ceil((plan.total-(plan.startOffset-1))/plan.daily);const excl=(settings.excludeFriday?1:0)+(settings.excludeShabbat?1:0);return excl>0?Math.ceil(days*7/(7-excl)):days;}
@@ -1174,28 +1142,28 @@ function renderHome(){
   });
   mapData.active_tracks.forEach(track=>{
     const td=mapData[track];if(!td)return;
-    const flat=getFlatList(track),learned=Object.values(td.progress||{}).filter(v=>v>0).length;
-    const pct=Math.floor((learned/flat.length)*100),label=track==='shas'?'ש"ס':track==='nach'?'נ"ך':'משנה';
+    const flatLen=trackLen(track),stt=getTrackStatus(track),learned=stt?stt.learned:0;
+    const pct=Math.floor((learned/flatLen)*100),label=track==='shas'?'ש"ס':track==='nach'?'נ"ך':'משנה';
     const tile=document.createElement('div');tile.className='plan-tile fade-in';
-    tile.innerHTML=`<div class="plan-tile-header"><div><div class="plan-tile-name">${label}</div><div class="plan-tile-type">${td.pace||1} ${track==='shas'?'דף':'פרק'} ליום</div></div><span class="chip primary">${label}</span></div><div class="plan-tile-quota" id="map-tile-quota-${track}"></div><div class="mini-progress"><div class="mini-progress-fill" style="width:${pct}%"></div></div><div class="plan-tile-stats"><span>${pct}% הושלם</span><span>·</span><span>${learned.toLocaleString()} / ${flat.length.toLocaleString()} ${track==='shas'?'דפים':'פרקים'}</span></div>`;
+    tile.innerHTML=`<div class="plan-tile-header"><div><div class="plan-tile-name">${label}</div><div class="plan-tile-type">${td.pace||1} ${track==='shas'?'דף':'פרק'} ליום</div></div><span class="chip primary">${label}</span></div><div class="plan-tile-quota" id="map-tile-quota-${track}"></div><div class="mini-progress"><div class="mini-progress-fill" style="width:${pct}%"></div></div><div class="plan-tile-stats"><span>${pct}% הושלם</span><span>·</span><span>${learned.toLocaleString()} / ${flatLen.toLocaleString()} ${track==='shas'?'דפים':'פרקים'}</span></div>`;
     tile.addEventListener('click',()=>{mapData.current_track=track;goScreen('map');});
     tiles.appendChild(tile);
-    const indices=getMapCurrentIndices(track),missing=indices.filter(i=>!(td.progress||{})[mapItemKey(flat[i])]);
+    const dly=getMapDaily(track),mm=mapDailyMissing(track,dly,2),missing=mm.first.map(i=>trackItemAt(track,i,dly.model));
     const el=document.getElementById(`map-tile-quota-${track}`);
-    if(el)el.textContent=missing.length>0?`${track==='shas'?'דף':'פרק'} היום: ${missing.slice(0,2).map(i=>`${flat[i].name} ${intToGematria(flat[i].idx)}`).join(', ')}${missing.length>2?'...':''}`:'המכסה הושלמה!';
+    if(el)el.textContent=mm.count>0?`${track==='shas'?'דף':'פרק'} היום: ${missing.map(f=>`${f.name} ${intToGematria(f.idx)}`).join(', ')}${mm.count>2?'...':''}`:'המכסה הושלמה!';
   });
   (mapData.custom_books||[]).filter(b=>b.setup_date).forEach(b=>{
     const cat=isCxCategory(b);
-    const flat=getFlatList(b.id),learned=Object.values(b.progress||{}).filter(v=>v>0).length;
-    const pct=flat.length?Math.floor((learned/flat.length)*100):0,ul=b.unitLabel||'יחידה';
-    const indices=getMapCurrentIndices(b.id),missing=indices.filter(i=>!(b.progress||{})[mapItemKey(flat[i])]);
+    const flatLen=trackLen(b.id),stt=getTrackStatus(b.id),learned=stt?stt.learned:0;
+    const pct=flatLen?Math.floor((learned/flatLen)*100):0,ul=b.unitLabel||'יחידה';
+    const dly=getMapDaily(b.id),mm=mapDailyMissing(b.id,dly,2),missing=mm.first.map(i=>trackItemAt(b.id,i,dly.model));
     let quotaText;
-    if(!flat.length)quotaText=cat?'הוסף ספרים לקטגוריה':'—';
-    else if(missing.length>0)quotaText=`${ul} היום: ${missing.slice(0,2).map(i=>cat?`${flat[i].name} ${intToGematria(flat[i].idx)}`:intToGematria(flat[i].idx)).join(', ')}${missing.length>2?'...':''}`;
+    if(!flatLen)quotaText=cat?'הוסף ספרים לקטגוריה':'—';
+    else if(mm.count>0)quotaText=`${ul} היום: ${missing.map(f=>cat?`${f.name} ${intToGematria(f.idx)}`:intToGematria(f.idx)).join(', ')}${mm.count>2?'...':''}`;
     else quotaText='המכסה הושלמה!';
     const chipLabel=cat?`${(b.books||[]).length} ספרים`:ul;
     const tile=document.createElement('div');tile.className='plan-tile fade-in';
-    tile.innerHTML=`<div class="plan-tile-header"><div><div class="plan-tile-name">${cat?_catIconSvg()+' ':''}${b.name}</div><div class="plan-tile-type">${b.pace||1} ${ul} ליום</div></div><span class="chip primary">${chipLabel}</span></div><div class="plan-tile-quota">${quotaText}</div><div class="mini-progress"><div class="mini-progress-fill" style="width:${pct}%"></div></div><div class="plan-tile-stats"><span>${pct}% הושלם</span><span>·</span><span>${learned.toLocaleString()} / ${flat.length.toLocaleString()} ${cxUnitPlural(ul)}</span></div>`;
+    tile.innerHTML=`<div class="plan-tile-header"><div><div class="plan-tile-name">${cat?_catIconSvg()+' ':''}${b.name}</div><div class="plan-tile-type">${b.pace||1} ${ul} ליום</div></div><span class="chip primary">${chipLabel}</span></div><div class="plan-tile-quota">${quotaText}</div><div class="mini-progress"><div class="mini-progress-fill" style="width:${pct}%"></div></div><div class="plan-tile-stats"><span>${pct}% הושלם</span><span>·</span><span>${learned.toLocaleString()} / ${flatLen.toLocaleString()} ${cxUnitPlural(ul)}</span></div>`;
     tile.addEventListener('click',()=>{mapData.current_track=b.id;goScreen('map');});
     tiles.appendChild(tile);
   });
@@ -1318,9 +1286,6 @@ async function deletePlan(){
 }
 
 // ════ MAP DATABASES ════
-const SHAS_DB={"זרעים":{"ברכות":64},"מועד":{"שבת":157,"עירובין":105,"פסחים":121,"ראש השנה":35,"יומא":88,"סוכה":56,"ביצה":40,"תענית":31,"מגילה":32,"מועד קטן":29,"חגיגה":27},"נשים":{"יבמות":122,"כתובות":112,"נדרים":91,"נזיר":66,"סוטה":49,"גיטין":90,"קידושין":82},"נזיקין":{"בבא קמא":119,"בבא מציעא":119,"בבא בתרא":176,"סנהדרין":113,"מכות":24,"שבועות":49,"עבודה זרה":76,"הוריות":14},"קדשים":{"זבחים":120,"מנחות":110,"חולין":142,"בכורות":61,"ערכין":34,"תמורה":34,"כריתות":28,"מעילה":22,"תמיד":33},"טהרות":{"נידה":73}};
-const NACH_DB={"נביאים":{"יהושע":24,"שופטים":21,"שמואל א":31,"שמואל ב":24,"מלכים א":22,"מלכים ב":25,"ישעיהו":66,"ירמיהו":52,"יחזקאל":48},"תרי עשר":{"הושע":14,"יואל":4,"עמוס":9,"עובדיה":1,"יונה":4,"מיכה":7,"נחום":3,"חבקוק":3,"צפניה":3,"חגי":2,"זכריה":14,"מלאכי":3},"כתובים":{"תהילים":150,"משלי":31,"איוב":42,"שיר השירים":8,"רות":4,"איכה":5,"קהלת":12,"אסתר":10,"דניאל":12,"עזרא":10,"נחמיה":13,"דברי הימים א":29,"דברי הימים ב":36}};
-const MISHNA_DB={"זרעים":{"ברכות":9,"פאה":8,"דמאי":7,"כלאיים":9,"שביעית":10,"תרומות":11,"מעשרות":5,"מעשר שני":5,"חלה":4,"ערלה":3,"ביכורים":3},"מועד":{"שבת":24,"עירובין":10,"פסחים":10,"שקלים":8,"יומא":8,"סוכה":5,"ביצה":5,"ראש השנה":4,"תענית":4,"מגילה":4,"מועד קטן":3,"חגיגה":3},"נשים":{"יבמות":16,"כתובות":13,"נדרים":11,"נזיר":9,"סוטה":9,"גיטין":9,"קידושין":4},"נזיקין":{"בבא קמא":10,"בבא מציעא":10,"בבא בתרא":10,"סנהדרין":11,"מכות":3,"שבועות":8,"עדיות":8,"עבודה זרה":5,"אבות":5,"הוריות":3},"קדשים":{"זבחים":13,"מנחות":13,"חולין":12,"בכורות":9,"ערכין":9,"תמורה":7,"כריתות":6,"מעילה":6,"תמיד":7,"מידות":5,"קינים":3},"טהרות":{"כלים":30,"אהלות":18,"נגעים":14,"פרה":12,"טהרות":10,"מקואות":10,"נידה":10,"מכשירין":6,"זבים":5,"טבול יום":4,"ידיים":4,"עוקצין":3}};
 // ── Curated map books DB ──
 const CURATED_MAP_BOOKS={
   'משנה ברורה':{total:697,unitLabel:'סימן'},
@@ -1491,13 +1456,7 @@ function _lookupAndFillPlan(val, ut){
   }else{hint.textContent='';}
 }
 
-function buildFlatShas(){let l=[];for(const s in SHAS_DB)for(const m in SHAS_DB[s])for(let p=2;p<=SHAS_DB[s][m];p++)l.push({seder:s,name:m,idx:p});return l;}
-function buildFlat(db){let l=[];for(const s in db)for(const n in db[s])for(let i=1;i<=db[s][n];i++)l.push({seder:s,name:n,idx:i});return l;}
-const FLAT_SHAS=buildFlatShas(),FLAT_NACH=buildFlat(NACH_DB),FLAT_MISHNA=buildFlat(MISHNA_DB);
 // ── Custom map book helpers ──
-function isCustomTrack(t){return!!(t&&t.startsWith('cx_'));}
-function getCxBook(t){return(mapData.custom_books||[]).find(b=>b.id===t)||null;}
-function rebuildCustomRefs(){(mapData.custom_books||[]).forEach(b=>{mapData[b.id]=b;});}
 
 // ── אינדקס הספרייה המלא מ-getTree (כולל ספרים אישיים שהמשתמש הוסיף) ──
 let _libIndex=null,_libIndexPromise=null;
@@ -1692,7 +1651,7 @@ function parseTxtChapters(text,mode,markerWord){
 let _txtImportFile=null,_txtImportRawText='',_txtImportParsed=null,_txtImportReader=null,_txtImportGen=0;
 // שחרור כל משאבי ייבוא ה-TXT (אידמפוטנטי): מבטל קריאה פעילה, מפסול תשובות מאוחרות ומנקה קובץ/טקסט/תוצאה
 function releaseTxtImport(){
-  _txtImportGen++;
+  _txtImportGen++;clearTimeout(_txtParseTimer);_txtParseTimer=null;_txtParseKey=null;
   if(_txtImportReader){try{_txtImportReader.onload=null;_txtImportReader.onerror=null;if(_txtImportReader.readyState===1)_txtImportReader.abort();}catch(e){}_txtImportReader=null;}
   _txtImportFile=null;_txtImportRawText='';_txtImportParsed=null;
   const fileEl=document.getElementById('txt-import-file');if(fileEl)fileEl.value='';
@@ -1734,19 +1693,27 @@ function onTxtModeChange(){
   else if(mode==='marker'){labelEl.textContent='מילת המפתח שבתחילת כל פרק';if(!markerEl.value||/^h[1-6]$/i.test(markerEl.value))markerEl.value='פרק';}
   reparseTxtPreview();
 }
+// הקלדה במילת הסימון מאוגדת (debounce); אותן הגדרות על אותו טקסט אינן מפוענחות שוב; שחרור הייבוא מבטל פענוח ממתין
+let _txtParseTimer=null,_txtParseKey=null;
+function reparseTxtPreviewSoon(){clearTimeout(_txtParseTimer);_txtParseTimer=setTimeout(()=>{_txtParseTimer=null;reparseTxtPreview();},250);}
 function reparseTxtPreview(){
+  clearTimeout(_txtParseTimer);_txtParseTimer=null;
   const mode=document.getElementById('txt-import-mode').value;
   document.getElementById('txt-import-marker-group').style.display=mode==='blank'?'none':'';
   const preview=document.getElementById('txt-import-preview');
   if(!_txtImportRawText){preview.textContent='בחר קובץ כדי לראות תצוגה מקדימה';preview.style.color='var(--color-outline)';return;}
   const marker=document.getElementById('txt-import-marker').value;
+  const pkey=_txtImportGen+'|'+mode+'|'+marker;
+  if(_txtParseKey===pkey&&_txtImportParsed)return;
   const chapters=parseTxtChapters(_txtImportRawText,mode,marker);
+  _txtParseKey=pkey;
   _txtImportParsed=chapters;
   if(!chapters.length){preview.textContent='לא זוהו פרקים — נסה שיטת זיהוי אחרת (או תג/מילת מפתח אחרים)';preview.style.color='var(--color-error)';return;}
   preview.style.color='var(--color-primary)';
   preview.textContent=`נמצאו ${chapters.length} פרקים. לדוגמה: ${chapters.slice(0,3).map(c=>c.title).join(' | ')}`;
 }
 async function confirmTxtImport(){
+  if(_txtParseTimer)reparseTxtPreview(); // פענוח ממתין מהקלדה אחרונה
   if(!_txtImportParsed||!_txtImportParsed.length){try{await Otzaria.call('notifications.showInApp',{message:'יש לבחור קובץ ולוודא שזוהו פרקים בתצוגה המקדימה',type:'error'});}catch(e){}return;}
   const name=(document.getElementById('txt-import-name').value||'').trim();
   if(!name){try{await Otzaria.call('notifications.showInApp',{message:'יש להזין שם לספר',type:'error'});}catch(e){}return;}
@@ -1934,8 +1901,8 @@ function renderCxBooksInSetup(){
   }
 }
 function _renderCatCard(cat){
-  const flat=getFlatList(cat.id);
-  const ln=Object.values(cat.progress||{}).filter(v=>v>0).length,pct=flat.length?Math.floor((ln/flat.length)*100):0;
+  const flatLen=trackLen(cat.id);
+  const ln=Object.values(cat.progress||{}).filter(v=>v>0).length,pct=flatLen?Math.floor((ln/flatLen)*100):0;
   const card=document.createElement('div');
   card.style.cssText='padding:8px 10px;background:var(--color-surface);border-radius:var(--radius-sm);border:1px solid var(--color-outline);margin-bottom:6px;';
   const head=document.createElement('div');head.style.cssText='display:flex;align-items:center;gap:8px;margin-bottom:4px;';
@@ -2057,10 +2024,10 @@ async function activateBuiltinTrack(key){
   const name=document.getElementById(`bt-${key}-sel`)?.value;
   const idx=parseInt(document.getElementById(`bt-${key}-idx`)?.value)||def.startOffset;
   const pace=parseFloat(document.getElementById(`bt-${key}-pace`)?.value)||1;
-  const flat=getFlatList(key),startIdx=flat.findIndex(x=>x.name===name&&x.idx===idx);
+  const startIdx=trackFindIndex(key,name,idx);
   if(!mapData.active_tracks.includes(key))mapData.active_tracks.push(key);
   if(!mapData[key]||mapData[key].holding_point?.name!==name||mapData[key].holding_point?.idx!==idx){
-    const prog={};for(let i=0;i<startIdx;i++)prog[mapItemKey(flat[i])]=2;
+    const prog={};{const bm=getTrackModel(key);for(let i=0;i<startIdx;i++)prog[trackKeyAt(key,i,bm)]=2;}
     mapData[key]={holding_point:{name,idx},defer_days:0,setup_date:todayStr(),pace,progress:prog};
   }else{
     mapData[key].pace=pace;
@@ -2183,16 +2150,6 @@ async function activateSeedTrack(key){
   try{await Otzaria.call('notifications.showInApp',{message:`"${def.name}" ${existing?'עודכן':'הופעל למעקב'}`,type:'success'});}catch(e){}
 }
 
-function isCxCategory(b){return!!(b&&Array.isArray(b.books));}
-function getFlatList(t){
-  if(t==='shas')return FLAT_SHAS;if(t==='nach')return FLAT_NACH;if(t==='mishna')return FLAT_MISHNA;
-  const b=getCxBook(t);
-  if(b){
-    if(isCxCategory(b))return(b.books||[]).flatMap(bk=>Array.from({length:bk.total},(_,i)=>({seder:b.name,name:bk.name,idx:i+1,title:(bk.titles&&bk.titles[i])||''})));
-    return Array.from({length:b.total},(_,i)=>({seder:b.name,name:b.name,idx:i+1,title:(b.titles&&b.titles[i])||''}));
-  }
-  return[];
-}
 function getMapDB(t){
   if(t==='shas')return SHAS_DB;if(t==='nach')return NACH_DB;if(t==='mishna')return MISHNA_DB;
   const b=getCxBook(t);
@@ -2201,19 +2158,6 @@ function getMapDB(t){
     return{[b.name]:{[b.name]:b.total}};
   }
   return{};
-}
-function mapItemKey(item){return `${item.name}_${item.idx}`;}
-function getMapAdjustedToday(){let n=new Date();if(n.getHours()<4)n.setDate(n.getDate()-1);n.setHours(0,0,0,0);return n;}
-function getMapEffectiveProgress(track){const td=mapData[track],setup=new Date(td.setup_date);setup.setHours(0,0,0,0);const today=getMapAdjustedToday(),diff=Math.floor((today-setup)/86400000);return Math.floor((diff-(td.defer_days||0))*(td.pace||1));}
-function getMapStartIdx(track){const flat=getFlatList(track),hp=mapData[track].holding_point;return flat.findIndex(x=>x.name===hp.name&&x.idx===hp.idx);}
-function getMapCurrentIndices(track){
-  if(!mapData[track])return[];
-  const flat=getFlatList(track),td=mapData[track],days=getMapEffectiveProgress(track),startIdx=getMapStartIdx(track);
-  if(startIdx===-1)return[];
-  let indices=[],mainCycle=flat.length-startIdx;
-  if(days<mainCycle){for(let i=startIdx;i<=startIdx+days;i++)if(i<flat.length)indices.push(i);}
-  else{for(let i=startIdx;i<flat.length;i++)indices.push(i);const overflow=days-mainCycle+1;let debts=[];for(let i=0;i<startIdx;i++)if(!(td.progress||{})[mapItemKey(flat[i])])debts.push(i);indices.push(...debts.slice(0,overflow));}
-  return indices;
 }
 let mapCurrentItem={shas:null,nach:null,mishna:null};
 
@@ -2230,64 +2174,123 @@ function renderMap(){
   if(!mapData.active_tracks.includes(track)&&!isCustomTrack(track)){if(mapData.active_tracks.length)mapData.current_track=mapData.active_tracks[0];else if((mapData.custom_books||[]).length)mapData.current_track=mapData.custom_books[0].id;}
   renderMapSidebar();renderMapGrid(mapData.current_track);renderMapFooter(mapData.current_track);
 }
+// מצב תצוגת המפה: הספר/העמוד המוצג, ופריטי סרגל/מדדים שמתעדכנים נקודתית (בלי בנייה מחדש)
+const MAP_PAGE_SIZE=300; // חלון DOM: לכל היותר כך וכך תאים חיים, גם בספר של אלפי יחידות
+let _mapView=null;const _mapPages=new Map(),_mapSide={items:new Map(),gauges:new Map()};
+function _mapPageKey(track,name){return track+'|'+name;}
+function updateMapProgress(track){
+  const book=isCustomTrack(track)?getCxBook(track):null,td=mapData[track],e=getTrackStatus(track);
+  if(!td||!e)return;
+  const len=e.model.len,learned=e.learned,pct=len?Math.floor((learned/len)*100):(book?0:NaN);
+  if(book){
+    const unit=book.unitLabel||'יחידה';
+    document.getElementById('map-progress-text').textContent=`${learned}/${len} ${cxUnitPlural(unit)} (${pct}%)`;
+    document.getElementById('map-progress-fill').style.width=pct+'%';
+    document.getElementById('map-pace-label').textContent=`${td.pace||1} ${unit}/יום`;
+  }else{
+    const unit=track==='shas'?'דף':'פרק';
+    document.getElementById('map-progress-text').textContent=`${learned.toLocaleString()}/${len.toLocaleString()} ${unit}ים (${pct}%)`;
+    document.getElementById('map-progress-fill').style.width=pct+'%';
+    document.getElementById('map-pace-label').textContent=`${td.pace||1} ${unit}/יום`;
+  }
+}
+function _gaugePct(t){const e=getTrackStatus(t);if(!e||!e.model.len)return null;return Math.floor((e.learned/e.model.len)*100);}
+function _sideItemClass(track,item,name){
+  const s=bookStats(track,name);
+  item.classList.remove('completed','started');
+  const cx=isCustomTrack(track);
+  if(cx?(s.total&&s.completed===s.total):(s.completed===s.total))item.classList.add('completed');else if(s.learned>0)item.classList.add('started');
+}
 function renderMapSidebar(){
   const track=mapData.current_track,list=document.getElementById('map-sidebar-list');list.innerHTML='';
+  _mapSide.items.clear();_mapSide.gauges.clear();
   if(!mapData.active_tracks.length&&!isCustomTrack(track))return;
+  const addItem=(nm)=>{
+    const item=document.createElement('div');item.className='masechet-item';
+    _sideItemClass(track,item,nm);
+    item.textContent=nm;item.addEventListener('click',()=>{mapCurrentItem[track]=nm;renderMapGrid(track);saveRestoreState();});list.appendChild(item);
+    _mapSide.items.set(nm,item);
+  };
   if(isCustomTrack(track)){
     const book=getCxBook(track);if(!book)return;
-    const td=mapData[track],flat=getFlatList(track);
     const sl=document.createElement('div');sl.className='seder-label';sl.textContent=book.name;list.appendChild(sl);
     if(isCxCategory(book)){
       // קטגוריה: כל ספר כפריט לחיץ (כמו מסכתות), לפי הסדר
       const inner=(getMapDB(track)[book.name])||{};
-      for(const nm in inner){
-        const item=document.createElement('div');item.className='masechet-item';
-        const items=flat.filter(x=>x.name===nm),total=items.length;
-        const learned=items.filter(x=>(td?.progress||{})[mapItemKey(x)]>0).length;
-        const completed=items.filter(x=>(td?.progress||{})[mapItemKey(x)]===2).length;
-        if(total&&completed===total)item.classList.add('completed');else if(learned>0)item.classList.add('started');
-        item.textContent=nm;item.addEventListener('click',()=>{mapCurrentItem[track]=nm;renderMapGrid(track);});list.appendChild(item);
-      }
+      for(const nm in inner)addItem(nm);
     }
-    const learned=Object.values(td?.progress||{}).filter(v=>v>0).length,pct=flat.length?Math.floor((learned/flat.length)*100):0;
-    const unit=book.unitLabel||'יחידה';
-    document.getElementById('map-progress-text').textContent=`${learned}/${flat.length} ${cxUnitPlural(unit)} (${pct}%)`;
-    document.getElementById('map-progress-fill').style.width=pct+'%';
-    document.getElementById('map-pace-label').textContent=`${td?.pace||1} ${unit}/יום`;
+    updateMapProgress(track);
   } else {
     const db=getMapDB(track);
     for(const seder in db){
       const sl=document.createElement('div');sl.className='seder-label'+(track==='nach'?' nach':'');sl.textContent=seder;list.appendChild(sl);
-      for(const name in db[seder]){
-        const item=document.createElement('div');item.className='masechet-item';
-        const td=mapData[track],flat=getFlatList(track),items=flat.filter(x=>x.name===name),total=items.length;
-        const learned=items.filter(x=>(td?.progress||{})[mapItemKey(x)]>0).length;
-        const completed=items.filter(x=>(td?.progress||{})[mapItemKey(x)]===2).length;
-        if(completed===total)item.classList.add('completed');else if(learned>0)item.classList.add('started');
-        item.textContent=name;item.addEventListener('click',()=>{mapCurrentItem[track]=name;renderMapGrid(track);});list.appendChild(item);
-      }
+      for(const name in db[seder])addItem(name);
     }
-    const td=mapData[track],flat=getFlatList(track);
-    if(td){const learned=Object.values(td.progress||{}).filter(v=>v>0).length,pct=Math.floor((learned/flat.length)*100),unit=track==='shas'?'דף':'פרק';document.getElementById('map-progress-text').textContent=`${learned.toLocaleString()}/${flat.length.toLocaleString()} ${unit}ים (${pct}%)`;document.getElementById('map-progress-fill').style.width=pct+'%';document.getElementById('map-pace-label').textContent=`${td.pace||1} ${unit}/יום`;}
+    if(mapData[track])updateMapProgress(track);
   }
   const gc=document.getElementById('map-gauges');gc.innerHTML='';
   const allGaugeTracks=[...mapData.active_tracks,...(mapData.custom_books||[]).map(b=>b.id)];
   allGaugeTracks.forEach(t=>{
-    const fl=getFlatList(t),td2=mapData[t];if(!fl.length||!td2)return;
-    const ln=Object.values(td2?.progress||{}).filter(v=>v>0).length,p=Math.floor((ln/fl.length)*100);
+    const p=_gaugePct(t);if(p===null||!mapData[t])return;
     const lbl=isCustomTrack(t)?(getCxBook(t)?.name||t):t==='shas'?'ש"ס':t==='nach'?'נ"ך':'משנה';
     const cls=isCustomTrack(t)?'shas-g':t==='shas'?'shas-g':t==='nach'?'nach-g':'mishna-g';
     const d=document.createElement('div');d.className='gauge-item';d.innerHTML=`<div class="gauge-circle ${cls}">${p}%</div>${lbl.length>4?lbl.slice(0,4)+'…':lbl}`;gc.appendChild(d);
+    _mapSide.gauges.set(t,d.firstChild);
   });
 }
+function _cellClass(track,status){
+  if(track==='nach')return status===1?'n1':status===2?'n2':'';
+  return status===1?'s1':status===2?'s2':'';
+}
+function _setCellState(el,track,status,isToday){
+  const sig=status+(isToday?'t':'');
+  if(el.dataset.s===sig)return;
+  el.dataset.s=sig;
+  el.classList.remove('s1','s2','n1','n2','is-today');
+  const c=_cellClass(track,status);if(c)el.classList.add(c);
+  if(isToday)el.classList.add('is-today');
+}
+// טקסט "היום" + שם הספר הראשון שחסר בו משהו
+function updateMapDailyText(track,d){
+  const cxBook=isCustomTrack(track)?getCxBook(track):null,isCat=isCxCategory(cxBook);
+  d=d||getMapDaily(track);
+  const el=document.getElementById('map-daily-task');
+  const miss=mapDailyMissing(track,d,1);
+  if(miss.count>0){
+    const pItem=trackItemAt(track,miss.first[0],d.model),more=miss.count>1?` (+${miss.count-1} נוספים)`:'';
+    const bookPrefix=isCat?`${pItem.name} · `:'';
+    const unit=cxBook?(cxBook.unitLabel||'יחידה'):track==='shas'?'דף':'פרק';
+    const numberless=cxBook?(isCat?!!((cxBook.books||[]).find(bk=>bk.name===pItem.name)?.numberless):!!cxBook.numberless):false;
+    const primary=(numberless&&pItem.title)?pItem.title:intToGematria(pItem.idx);
+    const tl=(!numberless&&pItem.title)?` — ${pItem.title}`:'';
+    el.textContent=numberless?`${bookPrefix}היום: ${primary}${more}`:`${bookPrefix}${unit} היום: ${primary}${tl}${more}`;
+    return pItem.name;
+  }
+  el.textContent='המכסה הושלמה!';
+  return null;
+}
+function renderMapPager(){
+  const pg=document.getElementById('map-pager');if(!pg)return;
+  const v=_mapView;
+  if(!v||v.pages<=1){pg.style.display='none';pg.innerHTML='';return;}
+  pg.style.display='flex';pg.innerHTML='';
+  const mk=(txt,dis,fn)=>{const b=document.createElement('button');b.className='btn-secondary';b.style.cssText='font-size:0.78em;padding:6px 12px;';b.textContent=txt;b.disabled=dis;b.addEventListener('click',fn);return b;};
+  const go=n=>{_mapPages.set(_mapPageKey(v.track,v.name),n);renderMapGrid(v.track);saveRestoreState();};
+  pg.appendChild(mk('הקודם',v.page<=0,()=>go(v.page-1)));
+  const lab=document.createElement('span');lab.style.cssText='font-size:0.8em;color:var(--color-outline);align-self:center;';
+  lab.textContent=`${v.page*MAP_PAGE_SIZE+1}–${Math.min(v.count,(v.page+1)*MAP_PAGE_SIZE)} מתוך ${v.count.toLocaleString()}`;
+  pg.appendChild(lab);
+  pg.appendChild(mk('הבא',v.page>=v.pages-1,()=>go(v.page+1)));
+}
 function renderMapGrid(track){
-  const td=mapData[track],flat=getFlatList(track),db=getMapDB(track);
+  const td=mapData[track],m=getTrackModel(track),db=getMapDB(track);
   const cxBook=isCustomTrack(track)?getCxBook(track):null;
   const isCat=isCxCategory(cxBook);
   if(isCat&&(!cxBook.books||!cxBook.books.length)){
     document.getElementById('map-masechet-title').textContent=cxBook.name;
     document.getElementById('map-grid').innerHTML='';
     document.getElementById('map-daily-task').textContent='הוסף ספרים לקטגוריה בהגדרות';
+    _mapView=null;renderMapPager();
     return;
   }
   const hadExplicitSelection=mapCurrentItem[track]!=null;
@@ -2297,65 +2300,96 @@ function renderMapGrid(track){
   mapCurrentItem[track]=name;
   const prefix=cxBook?'':track==='shas'||track==='mishna'?'מסכת':'ספר';
   document.getElementById('map-masechet-title').textContent=prefix?`${prefix} ${name}`:name;
-  const indices=getMapCurrentIndices(track),dailyKeys=new Set(indices.map(i=>mapItemKey(flat[i])));
+  const d=getMapDaily(track),e=getTrackStatus(track);
   const grid=document.getElementById('map-grid');grid.innerHTML='';grid.classList.remove('titled');
-  let count=0;for(const s in db)if(db[s][name])count=db[s][name];
-  const start=track==='shas'?2:1;
+  const b=m&&m.byName.get(name),count=b?b.count:0,first=b?b.first:1;
   const unit=cxBook?(cxBook.unitLabel||'יחידה'):track==='shas'?'דף':'פרק';
   // כותרות הפרקים שנשאבו מהספר (אם קיימות) — בתצוגת עיגולים מוצגות כ-tooltip, בתצוגת רשימה כטקסט גלוי
   let titles=null,numberless=false;
   if(cxBook){if(isCat){const sb=(cxBook.books||[]).find(bk=>bk.name===name);titles=sb&&sb.titles;numberless=!!(sb&&sb.numberless);}else{titles=cxBook.titles;numberless=!!cxBook.numberless;}}
   const listView=mapData.grid_view==='list';
   if(listView)grid.classList.add('titled');
-  for(let p=start;p<=count;p++){
-    const key=`${name}_${p}`,status=(td?.progress||{})[key]||0;
-    let cls='';
-    if(track==='shas')cls=status===1?'s1':status===2?'s2':'';
-    else if(track==='nach')cls=status===1?'n1':status===2?'n2':'';
-    else cls=status===1?'s1':status===2?'s2':'';
-    const isToday=dailyKeys.has(key)&&status===0;
+  // חלון תצוגה: עמוד אחד של עד MAP_PAGE_SIZE תאים; העמוד ההתחלתי = זה שמכיל את יחידת היום הראשונה בספר
+  const pages=Math.max(1,Math.ceil(count/MAP_PAGE_SIZE)),pk=_mapPageKey(track,name);
+  let page=_mapPages.get(pk);
+  if(page===undefined){
+    page=0;
+    if(b){const miss=mapDailyMissing(track,d,1);if(miss.count){const gi=miss.first[0];if(gi>=b.offset&&gi<b.offset+b.count)page=Math.floor((gi-b.offset)/MAP_PAGE_SIZE);}}
+  }
+  page=Math.max(0,Math.min(pages-1,page));
+  const k0=page*MAP_PAGE_SIZE,k1=Math.min(count,k0+MAP_PAGE_SIZE);
+  const frag=document.createDocumentFragment();
+  for(let k=k0;k<k1;k++){
+    const p=first+k,status=e?e.st[b.offset+k]:0;
+    const isToday=status===0&&mapDailyHas(d,b.offset+k);
     const ttl=titles&&titles[p-1]?((''+titles[p-1]).trim()):'';
     const primaryLabel=(numberless&&ttl)?ttl:intToGematria(p);
+    let el;
     if(listView){
-      const row=document.createElement('div');row.className='chapter-row '+cls;
-      if(isToday)row.classList.add('is-today');
-      if(numberless)row.innerHTML=`<span class="ch-title">${primaryLabel}</span>`;
-      else row.innerHTML=`<span class="ch-num">${primaryLabel}</span><span class="ch-title">${ttl||''}</span>`;
-      row.addEventListener('click',()=>{mapToggleItem(track,key);});grid.appendChild(row);
+      el=document.createElement('div');el.className='chapter-row';
+      if(numberless)el.innerHTML=`<span class="ch-title">${primaryLabel}</span>`;
+      else el.innerHTML=`<span class="ch-num">${primaryLabel}</span><span class="ch-title">${ttl||''}</span>`;
     }else{
-      const btn=document.createElement('div');btn.className='daf-btn '+cls;
-      if(isToday)btn.classList.add('is-today');
-      if(!numberless&&ttl)btn.title=`${intToGematria(p)} · ${ttl}`;
-      btn.textContent=primaryLabel;btn.addEventListener('click',()=>{mapToggleItem(track,key);});grid.appendChild(btn);
+      el=document.createElement('div');el.className='daf-btn';
+      if(!numberless&&ttl)el.title=`${intToGematria(p)} · ${ttl}`;
+      el.textContent=primaryLabel;
     }
+    el.dataset.i=k;el.tabIndex=0;el.setAttribute('role','button');
+    _setCellState(el,track,status,isToday);
+    frag.appendChild(el);
   }
-  const missing=indices.filter(i=>!(td?.progress||{})[mapItemKey(flat[i])]);
-  if(missing.length>0){
-    const pItem=flat[missing[0]],more=missing.length>1?` (+${missing.length-1} נוספים)`:'';const bookPrefix=isCat?`${pItem.name} · `:'';
-    const pNumberless=isCat?!!((cxBook.books||[]).find(bk=>bk.name===pItem.name)?.numberless):numberless;
-    const primary=(pNumberless&&pItem.title)?pItem.title:intToGematria(pItem.idx);
-    const tl=(!pNumberless&&pItem.title)?` — ${pItem.title}`:'';
-    document.getElementById('map-daily-task').textContent=pNumberless?`${bookPrefix}היום: ${primary}${more}`:`${bookPrefix}${unit} היום: ${primary}${tl}${more}`;
-    if(!hadExplicitSelection&&(!cxBook||isCat))mapCurrentItem[track]=flat[missing[0]].name;
-  }
-  else document.getElementById('map-daily-task').textContent='המכסה הושלמה!';
+  grid.appendChild(frag);
+  _mapView={track,name,b,count,first,page,pages,pageStart:k0};
+  renderMapPager();
+  const firstName=updateMapDailyText(track,d);
+  if(!hadExplicitSelection&&(!cxBook||isCat)&&firstName)mapCurrentItem[track]=firstName;
 }
 function renderMapFooter(track){
   const td=mapData[track];if(!td)return;
-  const flat=getFlatList(track),setup=new Date(td.setup_date||new Date());setup.setHours(0,0,0,0);
+  const e=getTrackStatus(track);if(!e)return;
+  const len=e.model.len,setup=new Date(td.setup_date||new Date());setup.setHours(0,0,0,0);
   const today=getMapAdjustedToday(),totalDays=Math.max(1,Math.floor((today-setup)/86400000)),pace=td.pace||1;
-  const learned=Object.values(td.progress||{}).filter(v=>v>0).length,startIdx=getMapStartIdx(track);
-  const debts=Array.from({length:startIdx},(_,i)=>i).filter(i=>!(td.progress||{})[mapItemKey(flat[i])]).length;
-  const eff=getMapEffectiveProgress(track),rem=Math.max(0,flat.length-(startIdx+eff)),total=debts+rem;
+  const learned=e.learned,startIdx=getMapStartIdx(track);
+  let debts=0;for(let i=0;i<startIdx;i++)if(!e.st[i])debts++;
+  const eff=getMapEffectiveProgress(track),rem=Math.max(0,len-(startIdx+eff)),total=debts+rem;
   const finish=getMapAdjustedToday();finish.setDate(finish.getDate()+Math.ceil(total/pace));
-  const fStr=formatDate(finish.toISOString().slice(0,10));
+  const fStr=formatDate(localDateStr(finish));
   const ratio=totalDays>0?learned/(totalDays*pace):1,eval_=ratio>=0.85?'בקצב טוב':ratio>=0.5?'כדאי להגביר':'מאחר מהיעד';
   document.getElementById('map-status-label').textContent=`סיום משוער: ${fStr} | ${eval_} | דחיות: ${td.defer_days||0}`;
 }
-async function mapToggleItem(track,key){if(!mapData[track])return;mapData[track].progress=mapData[track].progress||{};const cur=mapData[track].progress[key]||0,next=(cur+1)%3;if(next===0)delete mapData[track].progress[key];else mapData[track].progress[key]=next;await saveMap();renderMap();}
-async function mapBulkAction(status){const track=mapData.current_track,name=mapCurrentItem[track];if(!name)return;const db=getMapDB(track);let count=0;for(const s in db)if(db[s][name])count=db[s][name];const start=track==='shas'?2:1;mapData[track].progress=mapData[track].progress||{};for(let p=start;p<=count;p++){const key=`${name}_${p}`;if(status===0)delete mapData[track].progress[key];else mapData[track].progress[key]=status;}await saveMap();renderMap();}
+// סנכרון תצוגה אחרי שינוי מודל (סימון יחיד או גורף): מעדכן רק תאים שהשתנו, פריט הסרגל של הספר, מדדים, טקסט היום והתחתית. אין בנייה מחדש של ה-DOM.
+function syncMapView(track){
+  const v=_mapView;
+  if(!v||v.track!==track||!v.b||currentScreen!=='map'){if(currentScreen==='map')renderMap();return;}
+  const e=getTrackStatus(track),d=getMapDaily(track),kids=document.getElementById('map-grid').children;
+  for(let j=0;j<kids.length;j++){const k=v.pageStart+j,st=e.st[v.b.offset+k];_setCellState(kids[j],track,st,st===0&&mapDailyHas(d,v.b.offset+k));}
+  const it=_mapSide.items.get(v.name);if(it)_sideItemClass(track,it,v.name);
+  updateMapProgress(track);
+  const g=_mapSide.gauges.get(track),p=_gaugePct(track);if(g&&p!==null)g.textContent=p+'%';
+  updateMapDailyText(track,d);renderMapFooter(track);
+}
+async function mapToggleItem(track,key){
+  if(!mapData[track])return;
+  const cur=(mapData[track].progress&&mapData[track].progress[key])||0,next=(cur+1)%3;
+  mapSetStatus(track,key,next);
+  syncMapView(track);
+  await saveMap();
+}
+async function mapBulkAction(status){
+  const track=mapData.current_track,name=mapCurrentItem[track];if(!name)return;
+  const m=getTrackModel(track),b=m&&m.byName.get(name);if(!b||!mapData[track])return;
+  mapData[track].progress=mapData[track].progress||{};
+  for(let k=0;k<b.count;k++)mapSetStatus(track,`${name}_${b.first+k}`,status);
+  syncMapView(track);
+  await saveMap();
+}
+function onMapGridClick(ev){
+  const el=ev.target.closest&&ev.target.closest('[data-i]');if(!el||!_mapView||!_mapView.b)return;
+  const v=_mapView;mapToggleItem(v.track,`${v.name}_${v.first+(+el.dataset.i)}`);
+}
+(function(){const g=document.getElementById('map-grid');if(!g)return;g.addEventListener('click',onMapGridClick);g.addEventListener('keydown',ev=>{if(ev.key==='Enter'||ev.key===' '){const el=ev.target.closest&&ev.target.closest('[data-i]');if(el){ev.preventDefault();onMapGridClick(ev);}}});})();
 async function mapDeferDay(){const track=mapData.current_track;if(!mapData[track])return;mapData[track].defer_days=(mapData[track].defer_days||0)+1;await saveMap();renderMap();}
-function switchMapTrack(track){if(!mapData.active_tracks.includes(track)&&!isCustomTrack(track))return;mapData.current_track=track;renderMap();}
+function switchMapTrack(track){if(!mapData.active_tracks.includes(track)&&!isCustomTrack(track))return;mapData.current_track=track;renderMap();saveRestoreState();}
 if(window.matchMedia&&matchMedia('(max-width:700px)').matches){document.addEventListener('DOMContentLoaded',()=>document.getElementById('map-sidebar')?.classList.add('collapsed'));}
 function toggleMapSidebar(){document.getElementById('map-sidebar').classList.toggle('collapsed');}
 async function toggleMapGridView(){
@@ -2377,7 +2411,7 @@ function showScheduleDialog(){
   const content=document.getElementById('schedule-content');content.innerHTML='';
   mapData.active_tracks.forEach(track=>{
     const td=mapData[track];if(!td)return;
-    const flat=getFlatList(track),db=getMapDB(track),label=track==='shas'?'ש"ס':track==='nach'?'נ"ך':'משנה';
+    const db=getMapDB(track),label=track==='shas'?'ש"ס':track==='nach'?'נ"ך':'משנה';
     const hdr=document.createElement('div');hdr.style.cssText='font-weight:700;padding:10px 0 4px;font-size:0.95em;color:var(--color-primary);';hdr.textContent=label;content.appendChild(hdr);
     const eff=getMapEffectiveProgress(track),startIdx=getMapStartIdx(track);let running=0;
     for(const s in db)for(const n in db[s]){const count=db[s][n],start=track==='shas'?2:1,size=count-start+1;const lastIdx=running+size-1;running=lastIdx+1;if(lastIdx<startIdx)continue;const off=Math.max(0,lastIdx-(startIdx+eff));const fin=getMapAdjustedToday();fin.setDate(fin.getDate()+Math.ceil(off/(td.pace||1)));const row=document.createElement('div');row.style.cssText='padding:6px 0;border-bottom:1px solid var(--color-outline);font-size:0.82em;';const prefix=(track==='shas'||track==='mishna')?'מסכת':'ספר';row.innerHTML=`<strong>${prefix} ${n}</strong> — ${formatDate(fin.toISOString().slice(0,10))}`;content.appendChild(row);}
@@ -2398,6 +2432,7 @@ function switchTimerTab(tab){
   if(tab==='graph')renderTimerGraph();
   else if(tab==='topics')renderTimerTopics();
   else renderTimerEntry();
+  syncTicker();saveRestoreState();
 }
 
 function renderTimer(){
@@ -2413,7 +2448,7 @@ function renderTimerEntry(){
     c.textContent=topic.name;
     c.addEventListener('click',()=>{
       if(timerState.running)return;
-      timerState.topicId=topic.id;timerState.topicName=topic.name;
+      timerState.topicId=topic.id;timerState.topicName=topic.name;persistActive();
       renderTopicChips();
       document.getElementById('timer-sub-label').textContent=topic.name;
       updateGoalRemain();
@@ -2466,7 +2501,7 @@ function updateTodayTotal(){
 // ticker אחד בלבד, פעיל רק כשיש טיימר רץ ומסך שמציג שעון גלוי; כל tick מעדכן טקסט בלבד (בלי בנייה מחדש של DOM/רשימות)
 let _uiTickId=null,_tickDay='';
 function _anyTimerRunning(){return timerState.running||parallelTimers.some(p=>p.running);}
-function _tickVisible(){return !document.hidden&&(currentScreen==='timer'||currentScreen==='home');}
+function _tickVisible(){return !_suspended&&!document.hidden&&(currentScreen==='timer'||currentScreen==='home');}
 function syncTicker(){
   const need=_anyTimerRunning()&&_tickVisible();
   if(need&&!_uiTickId){_tickDay=todayStr();_uiTickId=setInterval(uiTick,1000);}
@@ -2504,17 +2539,18 @@ function timerStart(){
   document.getElementById('btn-timer-main-icon').innerHTML='<path d="M5.25 5.25A.75.75 0 016 4.5h12a.75.75 0 01.75.75v13.5a.75.75 0 01-.75.75H6a.75.75 0 01-.75-.75V5.25z"/>';
   document.getElementById('btn-timer-pause').disabled=false;
   document.getElementById('btn-timer-stop').disabled=false;
-  syncTicker();
+  if(!timerState.runId)timerState.runId=uid();
+  syncTicker();persistActive();
 }
 
 function timerPause(){
   if(timerState.running){
     timerState.elapsed+=Math.floor((Date.now()-timerState.startTime)/1000);
-    timerState.startTime=null;timerState.running=false;syncTicker();
+    timerState.startTime=null;timerState.running=false;syncTicker();persistActive();
     document.getElementById('btn-pause-icon').innerHTML='<path d="M4.5 5.653c0-1.427 1.529-2.33 2.779-1.643l11.54 6.347c1.295.712 1.295 2.573 0 3.286L7.28 19.99c-1.25.687-2.779-.217-2.779-1.643V5.653z"/>';
     document.getElementById('btn-timer-pause').title='המשך';
   }else{
-    timerState.running=true;timerState.startTime=Date.now();syncTicker();
+    timerState.running=true;timerState.startTime=Date.now();syncTicker();persistActive();
     document.getElementById('btn-pause-icon').innerHTML='<path d="M6.75 5.25a.75.75 0 00-.75.75v12c0 .414.336.75.75.75h2.5a.75.75 0 00.75-.75v-12a.75.75 0 00-.75-.75h-2.5zm7.5 0a.75.75 0 00-.75.75v12c0 .414.336.75.75.75h2.5a.75.75 0 00.75-.75v-12a.75.75 0 00-.75-.75h-2.5z"/>';
     document.getElementById('btn-timer-pause').title='השהה';
   }
@@ -2523,11 +2559,11 @@ function timerPause(){
 async function timerStop(){
   // עצירה אטומית: המצב נקרא ומאופס באופן סינכרוני לפני כל await, כך שלחיצה כפולה אינה שומרת פעמיים
   if(timerState.running){timerState.elapsed+=Math.floor((Date.now()-timerState.startTime)/1000);}
-  const dur=timerState.elapsed,stopped={topicId:timerState.topicId,topicName:timerState.topicName};
+  const dur=timerState.elapsed,stopped={topicId:timerState.topicId,topicName:timerState.topicName,runId:timerState.runId||null};
   timerState={running:false,topicId:stopped.topicId,topicName:stopped.topicName,startTime:null,elapsed:0,intervalId:null};
   syncTicker();
   if(dur>0){
-    timerData.sessions.push({id:uid(),topicId:stopped.topicId,topicName:stopped.topicName,date:todayStr(),durationSec:dur,note:''});
+    timerData.sessions.push({id:uid(),topicId:stopped.topicId,topicName:stopped.topicName,date:todayStr(),durationSec:dur,note:'',runId:stopped.runId});
   }
   const prev={id:stopped.topicId,name:stopped.topicName};
   document.getElementById('btn-timer-main').classList.remove('stop');
@@ -2536,8 +2572,10 @@ async function timerStop(){
   document.getElementById('btn-timer-pause').disabled=true;document.getElementById('btn-timer-pause').title='השהה';
   document.getElementById('btn-timer-stop').disabled=true;
   renderTimerEntry();
+  // קודם הסשן נשמר, ורק אחר כך מנוקה הטיימר הפעיל מהאחסון (runId מונע ספירה כפולה אם נפלנו באמצע)
+  if(dur>0)await saveTimer();
+  await persistActive();
   if(dur>0){
-    await saveTimer();
     try{await Otzaria.call('notifications.showInApp',{message:`נשמר: ${fmtDuration(dur)} של ${stopped.topicName}`,type:'success'});}catch(e){}
   }
 }
@@ -2655,7 +2693,7 @@ async function deleteTopic(topicId){
 }
 
 function openCustomSubjectDialog(){document.getElementById('custom-subject-input').value='';document.getElementById('custom-subject-dialog').classList.add('open');setTimeout(()=>document.getElementById('custom-subject-input').focus(),80);}
-function confirmCustomSubject(){const name=document.getElementById('custom-subject-input').value.trim();if(!name)return;timerState.topicId=null;timerState.topicName=name;closeDialog('custom-subject-dialog');renderTopicChips();document.getElementById('timer-sub-label').textContent=name;updateGoalRemain();}
+function confirmCustomSubject(){const name=document.getElementById('custom-subject-input').value.trim();if(!name)return;timerState.topicId=null;timerState.topicName=name;persistActive();closeDialog('custom-subject-dialog');renderTopicChips();document.getElementById('timer-sub-label').textContent=name;updateGoalRemain();}
 
 // ════ PARALLEL TIMERS ════
 let parallelTimers=[];
@@ -2668,6 +2706,7 @@ function ptSetTopic(ptId,val){
   const topic=(timerData.topics||[]).find(t=>t.id===val);
   if(topic){pt.topicId=topic.id;pt.topicName=topic.name;}
   else{pt.topicId=null;pt.topicName='';}
+  persistActive();
 }
 function parallelTimerToggle(ptId){
   const pt=parallelTimers.find(p=>p.id===ptId);if(!pt)return;
@@ -2677,7 +2716,7 @@ function parallelTimerToggle(ptId){
   }else{
     pt.running=true;pt.startTime=Date.now();
   }
-  syncTicker();
+  syncTicker();persistActive();
   renderParallelTimers();
 }
 async function parallelTimerStop(ptId){
@@ -2687,10 +2726,11 @@ async function parallelTimerStop(ptId){
   if(pt.running){pt.elapsed+=Math.floor((Date.now()-pt.startTime)/1000);pt.running=false;pt.startTime=null;}
   parallelTimers.splice(idx,1);
   syncTicker();
-  if(pt.elapsed>0)timerData.sessions.push({id:uid(),topicId:pt.topicId,topicName:pt.topicName||'ללא נושא',date:todayStr(),durationSec:pt.elapsed,note:''});
+  if(pt.elapsed>0)timerData.sessions.push({id:uid(),topicId:pt.topicId,topicName:pt.topicName||'ללא נושא',date:todayStr(),durationSec:pt.elapsed,note:'',runId:pt.id});
   renderParallelTimers();renderTimerSessions();
+  if(pt.elapsed>0)await saveTimer();
+  await persistActive();
   if(pt.elapsed>0){
-    await saveTimer();
     try{await Otzaria.call('notifications.showInApp',{message:`נשמר: ${fmtDuration(pt.elapsed)} של ${pt.topicName||'ללא נושא'}`,type:'success'});}catch(e){}
   }
 }
@@ -2709,75 +2749,16 @@ function renderParallelTimers(){
 }
 
 // ════ REMINDERS ════
-function buildStudyTextForDate(dateStr,onlyUndone=false,planId=''){
-  if(!plans.length)return '';
-  const parts=[];
-  for(const p of plans){
-    if(planId&&p.id!==planId)continue;
-    if(onlyUndone&&p.done?.[dateStr])continue;
-    const off=getEffectiveStudyOffset(p.startDate,dateStr);
-    if(off<0)continue;
-    const{from,to}=calcRangeForDay(p,off);
-    if(from>p.total)continue;
-    const ref=from===to?`${unitLabel(p.unitType,p.customUnit,1)} ${from}`:`${unitLabel(p.unitType,p.customUnit,2)} ${from}–${to}`;
-    parts.push(`${p.book}: ${ref}`);
-  }
-  return parts.join(', ');
-}
 
 // ── Study targets: combine daily plans AND map tracks (ש"ס/נ"ך/משנה + מותאמים) ──
-function mapTrackLabel(track){
-  if(track==='shas')return 'ש"ס';
-  if(track==='nach')return 'נ"ך';
-  if(track==='mishna')return 'משנה';
-  const b=getCxBook(track);return b?b.name:track;
-}
-function getStudyTargets(){
-  const t=[];
-  plans.forEach(p=>t.push({value:'plan:'+p.id,label:p.book,kind:'plan'}));
-  (mapData.active_tracks||[]).forEach(tr=>t.push({value:'map:'+tr,label:mapTrackLabel(tr),kind:'map'}));
-  (mapData.custom_books||[]).forEach(b=>t.push({value:'map:'+b.id,label:b.name,kind:'map'}));
-  return t;
-}
 // The stored target string of a reminder ('' | 'plan:<id>' | 'map:<track>'). Migrates the old planId field.
-function reminderTarget(r){
-  if(r.target)return r.target;
-  if(r.planId)return 'plan:'+r.planId;
-  return '';
-}
 function reminderTargetLabel(target){
   if(!target)return 'כל המסלולים';
   const t=getStudyTargets().find(x=>x.value===target);
   return t?t.label:target;
 }
 // Today's study text for a single map track (missing items if onlyUndone).
-function buildMapStudyText(track,onlyUndone){
-  try{
-    if(!mapData[track]||!mapData[track].setup_date||!mapData[track].holding_point)return '';
-    const flat=getFlatList(track),td=mapData[track],indices=getMapCurrentIndices(track);
-    const missing=indices.filter(i=>!((td.progress||{})[mapItemKey(flat[i])]));
-    const items=onlyUndone?missing:indices;
-    if(!items.length)return '';
-    const isCustom=isCustomTrack(track),cxBook=isCustom?getCxBook(track):null;
-    const first=flat[items[0]];if(!first)return '';
-    const prefix=isCustom?'':(track==='shas'||track==='mishna'?'מסכת ':'ספר ');
-    const unit=isCustom?((cxBook&&cxBook.unitLabel)||'יחידה'):(track==='shas'?'דף':'פרק');
-    const more=items.length>1?` (+${items.length-1})`:'';
-    return `${mapTrackLabel(track)} — ${prefix}${first.name} ${unit} ${intToGematria(first.idx)}${more}`;
-  }catch(e){return '';}
-}
 // Study text for any target ('' = everything). dateStr applies to plans; map tracks are always "today".
-function buildTargetStudyText(target,onlyUndone,dateStr){
-  if(!target){
-    const planTxt=buildStudyTextForDate(dateStr,onlyUndone,'');
-    const mapTxt=[...(mapData.active_tracks||[]),...(mapData.custom_books||[]).map(b=>b.id)]
-      .map(tr=>buildMapStudyText(tr,onlyUndone)).filter(Boolean).join(', ');
-    return [planTxt,mapTxt].filter(Boolean).join(', ');
-  }
-  if(target.indexOf('plan:')===0)return buildStudyTextForDate(dateStr,onlyUndone,target.slice(5));
-  if(target.indexOf('map:')===0)return buildMapStudyText(target.slice(4),onlyUndone);
-  return '';
-}
 
 function setReminderRepeat(val){
   document.querySelectorAll('#reminder-repeat-seg .segment-btn').forEach(b=>b.classList.toggle('active',b.dataset.val===val));
@@ -2844,22 +2825,7 @@ async function toggleAutoReminders(){
 }
 async function setAutoTrackTime(v){settings.autoTrackTime=v||'20:00';await saveSettings();renderRemindersSettings();await scheduleAllReminders();}
 // User reminders + auto reminders (one per study target: every plan and every map track) when enabled.
-function getEffectiveReminders(){
-  const list=(settings.reminders||[]).filter(r=>r.enabled).map(r=>({...r}));
-  if(settings.autoTrackReminders){
-    for(const t of getStudyTargets()){
-      list.push({id:'auto_'+t.value,label:'זמן ללמוד: '+t.label,time:settings.autoTrackTime||'20:00',repeat:'daily',weekday:0,enabled:true,includeStudy:true,target:t.value,auto:true});
-    }
-  }
-  return list;
-}
 // Skip a reminder for a date when it targets a study track that's already done / has nothing scheduled.
-function reminderShouldSkip(r,ds){
-  const target=reminderTarget(r);
-  const check=r.auto||(target&&r.includeStudy);
-  if(!check)return false;
-  return !buildTargetStudyText(target,true,ds);
-}
 async function ensureNotifPermission(){
   try{
     const res=await Otzaria.call('notifications.checkPermissions');
@@ -2892,30 +2858,6 @@ function renderRemindersSettings(){
     });
   }
 }
-async function scheduleAllReminders(){
-  try{await Otzaria.call('notifications.cancelAll');}catch(e){}
-  for(const r of getEffectiveReminders()){await scheduleReminderOccurrences(r);}
-}
-async function scheduleReminderOccurrences(r){
-  if(r.repeat==='startup')return;
-  const[hh,mm]=(r.time||'20:00').split(':').map(Number);
-  const now=new Date(),count=r.repeat==='daily'?14:r.repeat==='weekly'?8:1;
-  let d=new Date(now);d.setHours(hh,mm,0,0);
-  if(d<=now)d.setDate(d.getDate()+1);
-  if(r.repeat==='weekly'){while(d.getDay()!==(r.weekday??0))d.setDate(d.getDate()+1);}
-  const target=reminderTarget(r);
-  for(let i=0;i<count;i++){
-    const ds=localDateStr(d);
-    if(!reminderShouldSkip(r,ds)){
-      let body=r.label;
-      if(r.includeStudy){const study=buildTargetStudyText(target,false,ds);if(study)body+=`\nהלימוד של היום: ${study}`;}
-      try{await Otzaria.call('notifications.scheduleSystem',{title:'תזכורת לימוד',body,scheduledTime:new Date(d).toISOString()});}catch(e){}
-    }
-    if(r.repeat==='daily')d.setDate(d.getDate()+1);
-    else if(r.repeat==='weekly')d.setDate(d.getDate()+7);
-    else break;
-  }
-}
 async function checkDueReminders(){
   const now=new Date(),twoHoursAgo=new Date(now-2*3600000);
   for(const r of getEffectiveReminders()){
@@ -2934,25 +2876,6 @@ async function checkDueReminders(){
 // Reminders of type 'startup' fire once a day, when Otzaria comes up. The background instance (app.startup)
 // shows an OS notification, so it works without opening the plugin tab; opening the tab later the same day
 // doesn't repeat it. The per-day marker lives in its own key so the two instances never overwrite settings.
-async function fireStartupReminders(background){
-  const list=getEffectiveReminders().filter(r=>r.repeat==='startup');
-  if(!list.length)return;
-  let fired={};
-  try{const r=await Otzaria.call('storage.get',{key:KEY_STARTUP_FIRED});if(r.success&&r.data)fired=r.data;}catch(e){}
-  const today=todayStr();let changed=false;
-  for(const r of list){
-    if(fired[r.id]===today)continue;
-    if(reminderShouldSkip(r,today))continue;
-    let body=r.label;
-    if(r.includeStudy){const study=buildTargetStudyText(reminderTarget(r),true,today);if(study)body+=`\nהלימוד של היום: ${study}`;}
-    try{
-      if(background)await Otzaria.call('notifications.sendSystem',{title:'תזכורת לימוד',body});
-      else await Otzaria.call('notifications.showInApp',{message:body.replace('\n',' — '),type:'info'});
-      fired[r.id]=today;changed=true;
-    }catch(e){}
-  }
-  if(changed)try{await Otzaria.call('storage.set',{key:KEY_STARTUP_FIRED,value:fired});}catch(e){}
-}
 
 // ════ SETTINGS ════
 function renderSettings(){
@@ -3002,7 +2925,7 @@ async function setTocTitles(v){
 }
 
 async function setDateFormat(fmt){settings.dateFormat=fmt;await saveSettings();renderSettings();if(currentScreen==='home')renderHome();else if(currentScreen==='quota')renderQuota();else if(currentScreen==='timer')renderTimer();}
-function exportData(){const data={plans,mapData,timerData,settings,exported:new Date().toISOString()};const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=`מעקב_לימוד_גיבוי_${todayStr()}.json`;a.click();URL.revokeObjectURL(url);}
+function exportData(){const data={plans,mapData:canonicalMap(),timerData,settings,exported:new Date().toISOString()};const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=`מעקב_לימוד_גיבוי_${todayStr()}.json`;a.click();URL.revokeObjectURL(url);}
 async function importData(event){const file=event.target.files[0];if(!file)return;try{const text=await file.text(),data=JSON.parse(text);if(!data||typeof data!=='object')throw new Error('invalid');if(Array.isArray(data.plans))plans=data.plans;if(data.mapData&&typeof data.mapData==='object'){mapData=data.mapData;if(!mapData.custom_books)mapData.custom_books=[];rebuildCustomRefs();}if(data.timerData&&typeof data.timerData==='object')timerData=data.timerData;if(data.settings&&typeof data.settings==='object')settings={...settings,...data.settings};await savePlans();await saveMap();await saveTimer();await saveSettings();const planCount=plans.length,sessionCount=(timerData.sessions||[]).length,topicCount=(timerData.topics||[]).length;
     try{await Otzaria.call('notifications.showInApp',{message:`גיבוי נטען בהצלחה! ${planCount} תוכניות · ${sessionCount} סשנים · ${topicCount} נושאים`,type:'success'});}catch(e){}goScreen(currentScreen);}catch(e){try{await Otzaria.call('notifications.showInApp',{message:'שגיאה בטעינת קובץ הגיבוי — בדוק שהקובץ תקין',type:'error'});}catch(ee){}}event.target.value='';}
 
@@ -3014,16 +2937,122 @@ function closeDialog(id){
 }
 document.querySelectorAll('.dialog').forEach(d=>{d.addEventListener('click',e=>{if(e.target===d)closeDialog(d.id);});});
 
+// ════ טיימרים פעילים — שמירה עמידה ════
+// הטיימר הפעיל נשמר באחסון (חותמת זמן אמיתית), כך שפינוי/קריסה/טעינה מחדש של ה-WebView לא מאבדים זמן לימוד. סשן שכבר נשמר מזוהה ב-runId ולא נספר פעמיים.
+const KEY_ACTIVE='mlr_active_v1',ACTIVE_MAX_GAP_MS=12*3600*1000;
+const _ICON_PLAY='<path d="M4.5 5.653c0-1.427 1.529-2.33 2.779-1.643l11.54 6.347c1.295.712 1.295 2.573 0 3.286L7.28 19.99c-1.25.687-2.779-.217-2.779-1.643V5.653z"/>',_ICON_PAUSE='<path d="M6.75 5.25a.75.75 0 00-.75.75v12c0 .414.336.75.75.75h2.5a.75.75 0 00.75-.75v-12a.75.75 0 00-.75-.75h-2.5zm7.5 0a.75.75 0 00-.75.75v12c0 .414.336.75.75.75h2.5a.75.75 0 00.75-.75v-12a.75.75 0 00-.75-.75h-2.5z"/>',_ICON_STOP='<path d="M5.25 5.25A.75.75 0 016 4.5h12a.75.75 0 01.75.75v13.5a.75.75 0 01-.75.75H6a.75.75 0 01-.75-.75V5.25z"/>';
+function _activeSnapshot(){
+  const slim=o=>({runId:o.runId||o.id||null,topicId:o.topicId,topicName:o.topicName,running:!!o.running,startTime:o.startTime||null,elapsed:o.elapsed|0});
+  const main=(timerState.running||timerState.elapsed>0)?slim(timerState):null;
+  const parallel=parallelTimers.filter(p=>p.running||p.elapsed>0).map(p=>({...slim(p),id:p.id}));
+  return{v:1,main,parallel,savedAt:Date.now()};
+}
+function persistActive(){return queueSave(KEY_ACTIVE,_activeSnapshot);}
+function syncTimerButtons(){
+  const active=timerState.running||timerState.elapsed>0;
+  document.getElementById('btn-timer-main').classList.toggle('stop',active);
+  document.getElementById('btn-timer-main-icon').innerHTML=active?_ICON_STOP:_ICON_PLAY;
+  document.getElementById('btn-timer-pause').disabled=!active;
+  document.getElementById('btn-timer-stop').disabled=!active;
+  document.getElementById('btn-pause-icon').innerHTML=timerState.running?_ICON_PAUSE:_ICON_PLAY;
+  document.getElementById('btn-timer-pause').title=timerState.running?'השהה':'המשך';
+}
+async function restoreActiveTimers(){
+  let a=null;
+  try{const r=await Otzaria.call('storage.get',{key:KEY_ACTIVE});if(r&&r.success)a=r.data;}catch(e){}
+  if(!a||a.v!==1)return;
+  const done=new Set();(timerData.sessions||[]).forEach(s=>{if(s.runId)done.add(s.runId);});
+  const now=Date.now();let dirty=false;
+  const norm=o=>{
+    if(!o||(o.runId&&done.has(o.runId))){dirty=true;return null;}
+    let running=!!o.running,start=o.startTime;
+    // מקטע שרץ יותר מ-12 שעות ללא עדכון אינו אמין — נשמר רק הזמן שנצבר עד אז
+    if(running){const gap=now-start;if(!(gap>=0)||gap>ACTIVE_MAX_GAP_MS){running=false;start=null;dirty=true;}}
+    return{...o,running,startTime:running?start:null,elapsed:Math.max(0,o.elapsed|0)};
+  };
+  const m=norm(a.main);
+  if(m&&!timerState.running&&timerState.elapsed===0){timerState={running:m.running,topicId:m.topicId,topicName:m.topicName||'',startTime:m.startTime,elapsed:m.elapsed,intervalId:null,runId:m.runId||uid()};}
+  (a.parallel||[]).forEach(o=>{const n=norm(o);if(n&&!parallelTimers.some(p=>p.id===n.id))parallelTimers.push({id:n.id||uid(),topicId:n.topicId,topicName:n.topicName||'',elapsed:n.elapsed,running:n.running,startTime:n.startTime,intervalId:null});});
+  syncTimerButtons();renderParallelTimers();syncTicker();
+  if(dirty)persistActive();
+}
+
+// ════ השהיה / שחזור / פינוי של אוצריא ════
+// plugin.suspended: עוצרים ticker ועבודה שהתיישנה (הזמן נגזר מחותמות זמן ולכן אינו נפגע); plugin.resumed: חוזרים בלי listeners כפולים.
+let _suspended=false,_viewDay=todayStr(),_restoreOk=null,_rsTimer=null,_rsFail=0,_hostVer='';
+function _verGE(a,b){const x=String(a||'').split('.').map(Number),y=String(b).split('.').map(Number);for(let i=0;i<Math.max(x.length,y.length);i++){const p=x[i]||0,q=y[i]||0;if(p!==q)return p>q;}return true;}
+function _uiSnapshot(){
+  const tr=mapData.current_track||null,ga=document.querySelector('.map-grid-area');
+  return{schemaVersion:1,screen:currentScreen,timerTab:currentTimerTab,graphMode,track:tr,item:(tr&&mapCurrentItem[tr])||null,page:(_mapView&&_mapView.page)||0,mapScroll:ga?Math.round(ga.scrollTop):0};
+}
+async function _doSaveRestore(){
+  _rsTimer=null;
+  try{
+    const r=await Otzaria.call('plugin.setRestoreState',{state:_uiSnapshot()});
+    if(r&&r.success===false)throw new Error('rejected');
+    _restoreOk=true;_rsFail=0;
+  }catch(e){_rsFail++;if(_restoreOk!==true&&_rsFail>=2)_restoreOk=false;} // מארח ישן/כשל: לא מנסים שוב ושוב
+}
+function saveRestoreState(immediate){
+  if(_restoreOk===false)return;
+  if(_rsTimer){clearTimeout(_rsTimer);_rsTimer=null;}
+  if(immediate)return _doSaveRestore();
+  _rsTimer=setTimeout(_doSaveRestore,400);
+}
+function restoreUi(restore){
+  const st=restore&&restore.state;
+  if(!st||st.schemaVersion!==1)return;
+  try{
+    const tr=st.track;
+    if(tr&&(mapData.active_tracks.includes(tr)||isCustomTrack(tr)&&getCxBook(tr))){
+      mapData.current_track=tr;
+      if(typeof st.item==='string')mapCurrentItem[tr]=st.item;
+      if(Number.isInteger(st.page)&&typeof st.item==='string')_mapPages.set(_mapPageKey(tr,st.item),st.page);
+    }
+    if(['entry','graph','topics'].includes(st.timerTab))currentTimerTab=st.timerTab;
+    if(st.graphMode==='day'||st.graphMode==='week')graphMode=st.graphMode;
+    if(['home','quota','map','timer','settings'].includes(st.screen)&&!(st.screen==='quota'&&!currentPlanId)){
+      goScreen(st.screen);
+      if(st.screen==='timer'&&currentTimerTab!=='entry')switchTimerTab(currentTimerTab);
+      if(st.screen==='map'&&st.mapScroll>0){const ga=document.querySelector('.map-grid-area');if(ga)ga.scrollTop=st.mapScroll;}
+    }
+  }catch(e){}
+}
+function onSuspended(){
+  _suspended=true;syncTicker();
+  clearTimeout(_cxSearchTimer);_cxSearchGen++;
+  for(const k in _catSearchTimers){clearTimeout(_catSearchTimers[k]);_catSearchGen[k]=(_catSearchGen[k]||0)+1;}
+  saveRestoreState(true);
+}
+function onResumed(){
+  if(!_suspended)return;
+  _suspended=false;
+  const day=todayStr();
+  if(day!==_viewDay){_viewDay=day;goScreen(currentScreen);}
+  else{syncTicker();if(_uiTickId)uiTick();}
+}
+// דיאלוגים עם טיוטה פתוחה: מסמנים "שינויים שלא נשמרו" רק כל עוד הדיאלוג פתוח (כדי שלא יפונה/ייסגר בטעות)
+(function(){
+  const ids=['reminder-dialog','txt-import-dialog','pdf-import-dialog','custom-subject-dialog','plan-dialog'];
+  const els=ids.map(i=>document.getElementById(i)).filter(Boolean);let last=false;
+  const upd=()=>{
+    const any=els.some(d=>d.classList.contains('open'));if(any===last)return;last=any;
+    try{Promise.resolve(Otzaria.call('ui.setUnsavedChanges',{hasChanges:any,message:'יש טופס פתוח שלא נשמר'})).catch(()=>{});}catch(e){}
+  };
+  if(window.MutationObserver){const mo=new MutationObserver(upd);els.forEach(d=>mo.observe(d,{attributes:true,attributeFilter:['class']}));}
+})();
+Otzaria.on('plugin.suspended',onSuspended);
+Otzaria.on('plugin.resumed',onResumed);
+
 // ════ BOOT ════
 Otzaria.on('plugin.boot',async function(payload){
+  const app=(payload&&payload.app)||{};
+  // מופע רקע (או מארח שאינו תומך ב-background.html ונופל לדף הזה): רק תזמון תזכורות מתוך core.js, וסיום מפורש
+  if(app.runMode==='background'){await runBackgroundWork();return;}
+  _hostVer=app.version||'';
+  if(_hostVer&&!_verGE(_hostVer,'0.9.98.1'))_restoreOk=false; // setRestoreState זמין מ-0.9.98.1
   await loadAll();
-  // Background/startup run: no visible UI — just (re)schedule reminders so they keep firing
-  // even when the plugin tab isn't open, and roll the scheduling window forward on every app launch.
-  if(payload&&payload.app&&payload.app.runMode==='background'){
-    await scheduleAllReminders();
-    await fireStartupReminders(true);
-    return;
-  }
+  await restoreActiveTimers();
   applyTheme(payload.theme);
   backfillTitles();
   document.getElementById('btn-home-add').addEventListener('click',()=>openPlanOverlay(null));
@@ -3032,6 +3061,10 @@ Otzaria.on('plugin.boot',async function(payload){
   const dl=document.getElementById('book-datalist');
   Object.keys(BOOK_LOOKUP).forEach(name=>{const o=document.createElement('option');o.value=name;dl.appendChild(o);});
   renderHome();
+  restoreUi(payload.restore);
+  const ga=document.querySelector('.map-grid-area');if(ga)ga.addEventListener('scroll',()=>saveRestoreState(),{passive:true});
+  // מצב שמור (גם ראשוני) הוא מה שמאפשר פינוי של ה-WebView; הנתונים החיוניים כבר באחסון העמיד
+  saveRestoreState();
   await ensureNotifPermission();
   await checkDueReminders();
   await fireStartupReminders(false);

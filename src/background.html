@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<title>מעקב לימוד + — רקע</title>
+</head>
+<body>
+<!-- מופע רקע קליל (contributes.background.entrypoint): בלי UI, גופן, תרגום או ספריית PDF.
+     טוען רק את נתוני התזכורות, מתזמן/מרענן אותן, ומכריז plugin.backgroundDone בסיום. -->
+<script src="core.js"></script>
+<script>
+Otzaria.on('plugin.boot',function(payload){
+  runBackgroundWork();
+});
+</script>
+</body>
+</html>
