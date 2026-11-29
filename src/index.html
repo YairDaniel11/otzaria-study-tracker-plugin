@@ -1023,7 +1023,26 @@ async function loadAll(){
 }
 async function savePlans()   {try{await Otzaria.call('storage.set',{key:KEY_PLANS,   value:plans});}catch(e){}}
 async function saveMap(){try{const clean={};for(const k in mapData)if(!isCustomTrack(k))clean[k]=mapData[k];await Otzaria.call('storage.set',{key:KEY_MAP,value:clean});}catch(e){}}
-async function saveTimer()   {try{await Otzaria.call('storage.set',{key:KEY_TIMER,   value:timerData});}catch(e){}}
+async function saveTimer()   {_sessRev++;try{await Otzaria.call('storage.set',{key:KEY_TIMER,   value:timerData});}catch(e){}}
+// ── סיכומי זמן לפי יום ונושא: נבנים במעבר אחד על ההיסטוריה ונבנים מחדש רק אחרי שינוי (לא בכל tick) ──
+let _sessRev=0,_sessIdx=null,_sessIdxRev=-1,_sessIdxArr=null,_sessIdxLen=-1;
+function getSessIdx(){
+  const arr=timerData.sessions||(timerData.sessions=[]);
+  if(_sessIdx&&_sessIdxRev===_sessRev&&_sessIdxArr===arr&&_sessIdxLen===arr.length)return _sessIdx;
+  const byDay=new Map();
+  for(let i=0;i<arr.length;i++){
+    const s=arr[i],sec=s.durationSec||0;
+    let d=byDay.get(s.date);if(!d){d={total:0,byId:new Map(),byName:new Map()};byDay.set(s.date,d);}
+    d.total+=sec;
+    if(s.topicId!=null)d.byId.set(s.topicId,(d.byId.get(s.topicId)||0)+sec);
+    d.byName.set(s.topicName,(d.byName.get(s.topicName)||0)+sec);
+  }
+  _sessIdx=byDay;_sessIdxRev=_sessRev;_sessIdxArr=arr;_sessIdxLen=arr.length;
+  return byDay;
+}
+function daySec(ds){const d=getSessIdx().get(ds);return d?d.total:0;}
+function dayTopicSec(ds,topicId){const d=getSessIdx().get(ds);return d&&d.byId.get(topicId)||0;}
+function dayTopicsByName(ds,out){const d=getSessIdx().get(ds);if(d)d.byName.forEach((v,k)=>{out[k]=(out[k]||0)+v;});return out;}
 async function saveSettings(){try{await Otzaria.call('storage.set',{key:KEY_SETTINGS,value:settings});}catch(e){}}
 
 // ════ UTILS ════
@@ -1034,14 +1053,23 @@ function daysBetween(a,b){return Math.round((new Date(b).setHours(0,0,0,0)-new D
 function isExcludedDay(dayNum){return(settings.excludeFriday&&dayNum===5)||(settings.excludeShabbat&&dayNum===6);}
 function getEffectiveStudyOffset(startDate,toDate){
   if(!settings.excludeFriday&&!settings.excludeShabbat)return daysBetween(startDate,toDate);
-  let count=0,d=new Date(startDate+'T12:00:00'),end=new Date(toDate+'T12:00:00');
-  while(d<=end){if(!isExcludedDay(d.getDay()))count++;d.setDate(d.getDate()+1);}
+  // ספירה בלי לולאה לאורך כל התקופה: שבועות שלמים + שארית של עד 6 ימים. חשבון UTC על תאריך קלנדרי — חסין ל-DST.
+  const sp=startDate.split('-'),ep=toDate.split('-');
+  const sUtc=Date.UTC(+sp[0],+sp[1]-1,+sp[2]),eUtc=Date.UTC(+ep[0],+ep[1]-1,+ep[2]);
+  const days=Math.round((eUtc-sUtc)/86400000)+1;
+  if(days<=0)return -1;
+  const perWeek=7-((settings.excludeFriday?1:0)+(settings.excludeShabbat?1:0));
+  let count=Math.floor(days/7)*perWeek;
+  const startDow=new Date(sUtc).getUTCDay();
+  for(let i=0,r=days%7;i<r;i++){if(!isExcludedDay((startDow+i)%7))count++;}
   return count-1;
 }
+const _hebFmtCache={};
+function _hebFmt(key,opts){return _hebFmtCache[key]||(_hebFmtCache[key]=new Intl.DateTimeFormat('he-IL-u-ca-hebrew',opts));}
 
 function toHebNum(n){const s=intToGematria(n);if(!s)return String(n);if(s.length===1)return s+'׳';return s.slice(0,-1)+'״'+s.slice(-1);}
-function hebrewDate(ds){try{const d=new Date(ds+'T12:00:00');const parts=new Intl.DateTimeFormat('he-IL-u-ca-hebrew',{day:'numeric',month:'long',year:'numeric'}).formatToParts(d);const dayV=parts.find(p=>p.type==='day')?.value||'';const monV=parts.find(p=>p.type==='month')?.value||'';const yrV=parts.find(p=>p.type==='year')?.value||'';const dayN=parseInt(dayV);const yrN=parseInt(yrV);const dayG=isNaN(dayN)?dayV:toHebNum(dayN);const yrG=isNaN(yrN)?yrV:toHebNum(yrN);return `${dayG} ב${monV} ${yrG}`;}catch(e){return ds;}}
-function hebrewDateShort(ds){try{const d=new Date(ds+'T12:00:00');const parts=new Intl.DateTimeFormat('he-IL-u-ca-hebrew',{day:'numeric',month:'long'}).formatToParts(d);const dayV=parts.find(p=>p.type==='day')?.value||'';const monV=parts.find(p=>p.type==='month')?.value||'';const dayN=parseInt(dayV);const dayG=isNaN(dayN)?dayV:toHebNum(dayN);return `${dayG} ב${monV}`;}catch(e){return ds;}}
+function hebrewDate(ds){try{const d=new Date(ds+'T12:00:00');const parts=_hebFmt('full',{day:'numeric',month:'long',year:'numeric'}).formatToParts(d);const dayV=parts.find(p=>p.type==='day')?.value||'';const monV=parts.find(p=>p.type==='month')?.value||'';const yrV=parts.find(p=>p.type==='year')?.value||'';const dayN=parseInt(dayV);const yrN=parseInt(yrV);const dayG=isNaN(dayN)?dayV:toHebNum(dayN);const yrG=isNaN(yrN)?yrV:toHebNum(yrN);return `${dayG} ב${monV} ${yrG}`;}catch(e){return ds;}}
+function hebrewDateShort(ds){try{const d=new Date(ds+'T12:00:00');const parts=_hebFmt('short',{day:'numeric',month:'long'}).formatToParts(d);const dayV=parts.find(p=>p.type==='day')?.value||'';const monV=parts.find(p=>p.type==='month')?.value||'';const dayN=parseInt(dayV);const dayG=isNaN(dayN)?dayV:toHebNum(dayN);return `${dayG} ב${monV}`;}catch(e){return ds;}}
 
 function formatDate(ds){
   if(settings.dateFormat==='hebrew') return hebrewDate(ds);
@@ -1083,6 +1111,7 @@ function goScreen(name){
   if(name==='map')      renderMap();
   if(name==='timer')    renderTimer();
   if(name==='settings') renderSettings();
+  syncTicker();
 }
 
 // ════ PLANS LOGIC ════
@@ -1103,21 +1132,13 @@ function renderHome(){
     banner.style.display='flex';
     banner.innerHTML=`<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 110 20A10 10 0 0112 2zm0 1.5a8.5 8.5 0 100 17 8.5 8.5 0 000-17zm.75 2.75v6l3.75 3.75-1.06 1.06-4.19-4.19V6.25h1.5z"/></svg><div class="atb-info"><div class="atb-label">${timerState.running?'טיימר פעיל':'טיימר מושהה'}</div><div class="atb-subject">${timerState.topicName||'ללא נושא'}</div></div><div class="atb-time" id="home-atb-time">${fmtDuration(sec)}</div>`;
     banner.onclick=()=>goScreen('timer');
-    if(timerState.running){
-      if(window._homeBannerInt)clearInterval(window._homeBannerInt);
-      window._homeBannerInt=setInterval(()=>{const el=document.getElementById('home-atb-time');if(el&&currentScreen==='home'){const s=timerState.elapsed+Math.floor((Date.now()-timerState.startTime)/1000);el.textContent=fmtDuration(s);}else{clearInterval(window._homeBannerInt);}},1000);
-    }
   }else{
     banner.style.display='none';
-    if(window._homeBannerInt){clearInterval(window._homeBannerInt);window._homeBannerInt=null;}
   }
   // Parallel timer banners
   const pBanners=document.getElementById('home-parallel-banners');
   if(pBanners){
     pBanners.innerHTML='';
-    if(!window._homePtInt)window._homePtInt={};
-    Object.values(window._homePtInt).forEach(t=>clearInterval(t));
-    window._homePtInt={};
     parallelTimers.forEach(pt=>{
       if(!pt.running&&pt.elapsed===0)return;
       const sec=pt.elapsed+(pt.running&&pt.startTime?Math.floor((Date.now()-pt.startTime)/1000):0);
@@ -1125,9 +1146,6 @@ function renderHome(){
       div.innerHTML=`<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 110 20A10 10 0 0112 2zm0 1.5a8.5 8.5 0 100 17 8.5 8.5 0 000-17zm.75 2.75v6l3.75 3.75-1.06 1.06-4.19-4.19V6.25h1.5z"/></svg><div class="atb-info"><div class="atb-label">${pt.running?'טיימר מקביל פעיל':'טיימר מקביל מושהה'}</div><div class="atb-subject">${pt.topicName||'ללא נושא'}</div></div><div class="atb-time" id="home-pt-time-${pt.id}">${fmtDuration(sec)}</div>`;
       div.addEventListener('click',()=>goScreen('timer'));
       pBanners.appendChild(div);
-      if(pt.running){
-        window._homePtInt[pt.id]=setInterval(()=>{const el=document.getElementById('home-pt-time-'+pt.id);if(el&&currentScreen==='home'){el.textContent=fmtDuration(pt.elapsed+Math.floor((Date.now()-pt.startTime)/1000));}else{clearInterval(window._homePtInt[pt.id]);}},1000);
-      }
     });
   }
   const tiles=document.getElementById('home-tiles');tiles.innerHTML='';
@@ -1482,24 +1500,32 @@ function getCxBook(t){return(mapData.custom_books||[]).find(b=>b.id===t)||null;}
 function rebuildCustomRefs(){(mapData.custom_books||[]).forEach(b=>{mapData[b.id]=b;});}
 
 // ── אינדקס הספרייה המלא מ-getTree (כולל ספרים אישיים שהמשתמש הוסיף) ──
-let _libIndex=null;
-async function getLibIndex(){
-  if(_libIndex)return _libIndex;
-  const acc=[];
-  try{
-    const{data}=await Otzaria.call('library.getTree',{});
-    const walk=node=>{if(!node)return;(node.books||[]).forEach(b=>{if(b&&b.title)acc.push({title:b.title,bookId:b.bookId||b.title});});(node.categories||[]).forEach(walk);};
-    walk(data);
-  }catch(e){}
-  _libIndex=acc;return acc;
+let _libIndex=null,_libIndexPromise=null;
+// בקשת עץ הספרייה משותפת לכל הקוראים החופפים; נשמרת במטמון רק לאחר הצלחה (כשל זמני לא נשמר כאינדקס ריק)
+function getLibIndex(){
+  if(_libIndex)return Promise.resolve(_libIndex);
+  if(_libIndexPromise)return _libIndexPromise;
+  _libIndexPromise=(async()=>{
+    const acc=[];
+    try{
+      const res=await Otzaria.call('library.getTree',{});
+      if(!res||res.success===false||!res.data)return acc;
+      const walk=node=>{if(!node)return;(node.books||[]).forEach(b=>{if(b&&b.title)acc.push({title:b.title,bookId:b.bookId||b.title});});(node.categories||[]).forEach(walk);};
+      walk(res.data);
+      _libIndex=acc;
+    }catch(e){}
+    return acc;
+  })().finally(()=>{_libIndexPromise=null;});
+  return _libIndexPromise;
 }
+const BOOK_SEARCH_LIMIT=100,TOC_POOL_SIZE=4;
 // חיפוש ספרים ממוזג: findBooks (מנוע החיפוש) + עץ הספרייה (כולל ספרים אישיים)
 async function searchAllBooks(query){
   let books=[];
   try{const{data}=await Otzaria.call('library.findBooks',{query,limit:200});books=data||[];}catch(e){}
   const have=new Set(books.map(b=>b.title));
   try{const idx=await getLibIndex();idx.forEach(b=>{if(b.title.indexOf(query)!==-1&&!have.has(b.title)){have.add(b.title);books.push(b);}});}catch(e){}
-  return books;
+  return books.slice(0,BOOK_SEARCH_LIMIT);
 }
 
 // ── יצירות מחולקות (כמו "משנה תורה") — זיהוי תחילית משותפת + סיכום כל החלקים ──
@@ -1509,10 +1535,21 @@ async function aggregateWholeWork(prefix){
   const{data}=await Otzaria.call('library.findBooks',{query:prefix,limit:400});
   const parts=(data||[]).filter(b=>{const t=(b.title||'').trim();return t===prefix||_cxWorkPrefix(t)===prefix;});
   if(!parts.length)return null;
-  const tocs=await Promise.all(parts.map(b=>Otzaria.call('library.getBookToc',{bookId:b.bookId||b.title}).then(r=>r.data).catch(()=>null)));
+  // בקשות TOC דרך pool קטן (לא כולן במקביל); כל TOC מנותח ומשוחרר מיד כשמגיע, בלי להחזיק את כולם יחד. הסדר נשמר לפי אינדקס החלק.
+  const results=new Array(parts.length);
+  let next=0;
+  const worker=async()=>{
+    while(next<parts.length){
+      const i=next++,b=parts[i];
+      let res=null;
+      try{const r=await Otzaria.call('library.getBookToc',{bookId:b.bookId||b.title});res=analyzeToc(r.data);}catch(e){}
+      results[i]=res;
+    }
+  };
+  await Promise.all(Array.from({length:Math.min(TOC_POOL_SIZE,parts.length)},worker));
   let sum=0,unit=null,titles=[];
   parts.forEach((b,i)=>{
-    const res=analyzeToc(tocs[i]);if(!res)return;
+    const res=results[i];if(!res)return;
     sum+=res.total;if(!unit)unit=res.unitLabel;
     const t=(b.title||'').trim(),ci=t.indexOf(','),partLabel=ci>0?t.slice(ci+1).trim():t;
     (res.titles||[]).forEach(ct=>titles.push(partLabel+' · '+ct));
@@ -1520,16 +1557,18 @@ async function aggregateWholeWork(prefix){
   return sum>0?{total:sum,unitLabel:unit||'פרק',parts:parts.length,titles}:null;
 }
 
-let _cxSearchTimer=null;
+let _cxSearchTimer=null,_cxSearchGen=0;
 function onCxBookNameInput(){
   const val=document.getElementById('ms-cx-name')?.value.trim(),hint=document.getElementById('ms-cx-hint');if(!hint)return;
-  if(!val||val.length<2){hint.textContent='';return;}
+  if(!val||val.length<2){clearTimeout(_cxSearchTimer);_cxSearchGen++;hint.textContent='';return;}
   clearTimeout(_cxSearchTimer);
+  const gen=++_cxSearchGen;
   _cxSearchTimer=setTimeout(async()=>{
     // בחירת "כל <שם>" (יצירה מחולקת) — כל החלקים יסוכמו בעת ההוספה
     if(val.startsWith('כל ')&&val.length>3){hint.textContent=`יסוכמו כל חלקי "${val.slice(3)}" בעת ההוספה`;hint.style.color='var(--color-primary)';return;}
     try{
       const books=await searchAllBooks(val);
+      if(gen!==_cxSearchGen)return;
       const dl=document.getElementById('ms-cx-datalist');
       if(dl){
         dl.innerHTML='';
@@ -1581,7 +1620,10 @@ async function resolveBookUnits(name){
   return{total:100,unitLabel:'יחידה'};
 }
 // מילוי כותרות פרקים לספרים שכבר במעקב (חד-פעמי, שקוף — לא נוגע בהתקדמות/סימונים)
+const _titlesTried=new Set();
 async function _fetchTitlesFor(name,total){
+  const key=name+'|'+total;
+  if(_titlesTried.has(key))return null;_titlesTried.add(key);
   try{const r=await resolveBookUnits(name);if(r&&Array.isArray(r.titles)&&r.titles.length>=total)return r.titles.slice(0,total);}catch(e){}
   return null;
 }
@@ -1647,9 +1689,16 @@ function parseTxtChapters(text,mode,markerWord){
   }
   return chapters;
 }
-let _txtImportFile=null,_txtImportRawText='',_txtImportParsed=null;
-function openTxtImportDialog(){
+let _txtImportFile=null,_txtImportRawText='',_txtImportParsed=null,_txtImportReader=null,_txtImportGen=0;
+// שחרור כל משאבי ייבוא ה-TXT (אידמפוטנטי): מבטל קריאה פעילה, מפסול תשובות מאוחרות ומנקה קובץ/טקסט/תוצאה
+function releaseTxtImport(){
+  _txtImportGen++;
+  if(_txtImportReader){try{_txtImportReader.onload=null;_txtImportReader.onerror=null;if(_txtImportReader.readyState===1)_txtImportReader.abort();}catch(e){}_txtImportReader=null;}
   _txtImportFile=null;_txtImportRawText='';_txtImportParsed=null;
+  const fileEl=document.getElementById('txt-import-file');if(fileEl)fileEl.value='';
+}
+function openTxtImportDialog(){
+  releaseTxtImport();
   const fileEl=document.getElementById('txt-import-file');if(fileEl)fileEl.value='';
   document.getElementById('txt-import-preview').textContent='בחר קובץ כדי לראות תצוגה מקדימה';
   document.getElementById('txt-import-preview').style.color='var(--color-outline)';
@@ -1662,7 +1711,7 @@ function openTxtImportDialog(){
 }
 function onTxtFileSelected(event){
   const file=event.target.files[0];if(!file)return;
-  _txtImportFile=file;
+  releaseTxtImport();_txtImportFile=file;
   const nameNoExt=file.name.replace(/\.[^.]+$/,'');
   const nameEl=document.getElementById('txt-import-name');if(nameEl&&!nameEl.value)nameEl.value=nameNoExt;
   readTxtImportFile();
@@ -1670,9 +1719,12 @@ function onTxtFileSelected(event){
 function readTxtImportFile(){
   if(!_txtImportFile)return;
   const enc=document.getElementById('txt-import-encoding')?.value||'UTF-8';
-  const reader=new FileReader();
-  reader.onload=()=>{_txtImportRawText=reader.result;reparseTxtPreview();};
-  reader.onerror=()=>{const p=document.getElementById('txt-import-preview');if(p){p.textContent='שגיאה בקריאת הקובץ';p.style.color='var(--color-error)';}};
+  if(_txtImportReader){try{_txtImportReader.onload=null;_txtImportReader.onerror=null;if(_txtImportReader.readyState===1)_txtImportReader.abort();}catch(e){}}
+  const gen=++_txtImportGen;
+  _txtImportRawText='';_txtImportParsed=null;
+  const reader=new FileReader();_txtImportReader=reader;
+  reader.onload=()=>{if(gen!==_txtImportGen)return;_txtImportRawText=reader.result;_txtImportReader=null;reparseTxtPreview();};
+  reader.onerror=()=>{if(gen!==_txtImportGen)return;_txtImportReader=null;const p=document.getElementById('txt-import-preview');if(p){p.textContent='שגיאה בקריאת הקובץ';p.style.color='var(--color-error)';}};
   reader.readAsText(_txtImportFile,enc);
 }
 function onTxtModeChange(){
@@ -1710,7 +1762,17 @@ async function confirmTxtImport(){
 
 // ── טעינת ספר מקובץ PDF (לפי סימניות/Outline) שאינו בספריית אוצריא ──
 // pdfjsLib נטען בעצלנות (רק בעת הצורך) כדי שכשל בטעינתו לא ישפיע על שאר התוסף
-let _pdfImportFile=null,_pdfImportDoc=null,_pdfImportOutline=null,_pdfImportParsed=null,_pdfLibLoadPromise=null;
+let _pdfImportFile=null,_pdfImportDoc=null,_pdfImportTask=null,_pdfImportOutline=null,_pdfImportParsed=null,_pdfLibLoadPromise=null,_pdfImportGen=0;
+// משחרר את משימת הטעינה והמסמך של pdf.js (destroy מפנה את ה-worker והזיכרון) — אידמפוטנטי
+function _pdfDestroyDoc(){
+  const task=_pdfImportTask,doc=_pdfImportDoc;_pdfImportTask=null;_pdfImportDoc=null;
+  try{if(task&&task.destroy)task.destroy();else if(doc&&doc.destroy)doc.destroy();}catch(e){}
+}
+function releasePdfImport(){
+  _pdfImportGen++;_pdfDestroyDoc();
+  _pdfImportFile=null;_pdfImportOutline=null;_pdfImportParsed=null;
+  const fileEl=document.getElementById('pdf-import-file');if(fileEl)fileEl.value='';
+}
 function ensurePdfLib(){
   if(typeof pdfjsLib!=='undefined')return Promise.resolve(true);
   if(_pdfLibLoadPromise)return _pdfLibLoadPromise;
@@ -1726,7 +1788,7 @@ function ensurePdfLib(){
   return _pdfLibLoadPromise;
 }
 async function openPdfImportDialog(){
-  _pdfImportFile=null;_pdfImportDoc=null;_pdfImportOutline=null;_pdfImportParsed=null;
+  releasePdfImport();
   const fileEl=document.getElementById('pdf-import-file');if(fileEl)fileEl.value='';
   document.getElementById('pdf-import-name').value='';
   document.getElementById('pdf-import-unit').value='דף';
@@ -1765,20 +1827,30 @@ function _buildPdfStructure(outline,mode){
 }
 async function onPdfFileSelected(event){
   const file=event.target.files[0];if(!file)return;
-  _pdfImportFile=file;_pdfImportDoc=null;_pdfImportOutline=null;
+  releasePdfImport();const gen=_pdfImportGen;_pdfImportFile=file;
   const nameNoExt=file.name.replace(/\.[^.]+$/,'');
   const nameEl=document.getElementById('pdf-import-name');if(nameEl&&!nameEl.value)nameEl.value=nameNoExt;
   const preview=document.getElementById('pdf-import-preview');
   preview.textContent='טוען וקורא סימניות מה-PDF...';preview.style.color='var(--color-outline)';
   const ok=await ensurePdfLib();
+  if(gen!==_pdfImportGen)return;
   if(!ok){preview.textContent='שגיאה: ספריית קריאת ה-PDF לא נטענה';preview.style.color='var(--color-error)';return;}
   try{
     const buf=await file.arrayBuffer();
+    if(gen!==_pdfImportGen)return;
     const task=pdfjsLib.getDocument({data:buf});
+    _pdfImportTask=task;
     _pdfImportDoc=await task.promise;
-    _pdfImportOutline=await _pdfImportDoc.getOutline();
+    if(gen!==_pdfImportGen){try{task.destroy();}catch(e){}return;}
+    const outline=await _pdfImportDoc.getOutline();
+    if(gen!==_pdfImportGen)return;
+    _pdfImportOutline=outline;
+    // הסימניות נשלפו — אין צורך בהחזקת המסמך (ומה-worker) בזיכרון
+    _pdfDestroyDoc();
     reparsePdfPreview();
   }catch(e){
+    if(gen!==_pdfImportGen)return;
+    _pdfDestroyDoc();_pdfImportParsed=null;
     preview.textContent='שגיאה בקריאת הקובץ — ודא שזהו קובץ PDF תקין';preview.style.color='var(--color-error)';
   }
 }
@@ -1907,15 +1979,18 @@ async function createCxCategory(){
   await saveMap();if(nameEl)nameEl.value='';
   renderCxBooksInSetup();
 }
-const _catSearchTimers={};
+const _catSearchTimers={},_catSearchGen={};
 function onCatAddInput(catId){
   const inp=document.getElementById('ms-catadd-'+catId),dl=document.getElementById('ms-catdl-'+catId);
   const val=(inp?.value||'').trim();if(!dl)return;
   clearTimeout(_catSearchTimers[catId]);
+  const gen=_catSearchGen[catId]=(_catSearchGen[catId]||0)+1;
   if(val.length<2)return;
   _catSearchTimers[catId]=setTimeout(async()=>{
     try{
-      const books=await searchAllBooks(val);dl.innerHTML='';
+      const books=await searchAllBooks(val);
+      if(gen!==_catSearchGen[catId])return;
+      dl.innerHTML='';
       const pc={};books.forEach(b=>{const p=_cxWorkPrefix(b.title||'');if(p)pc[p]=(pc[p]||0)+1;});
       Object.keys(pc).filter(p=>pc[p]>=2).forEach(p=>{const o=document.createElement('option');o.value='כל '+p;dl.appendChild(o);});
       books.forEach(b=>{const o=document.createElement('option');o.value=b.title;dl.appendChild(o);});
@@ -2367,7 +2442,7 @@ function updateGoalRemain(){
   const topic=(timerData.topics||[]).find(t=>t.id===timerState.topicId);
   if(!topic||!topic.dailyGoalMin){el.textContent='';return;}
   const today=todayStr();
-  const doneSec=(timerData.sessions||[]).filter(s=>s.date===today&&s.topicId===topic.id).reduce((a,s)=>a+s.durationSec,0);
+  const doneSec=dayTopicSec(today,topic.id);
   const goalSec=topic.dailyGoalMin*60;
   const liveSec=timerState.running&&timerState.startTime?Math.floor((Date.now()-timerState.startTime)/1000):0;
   const remaining=Math.max(0,goalSec-doneSec-timerState.elapsed-liveSec);
@@ -2380,8 +2455,38 @@ function renderTimerSessions(){
   if(!todaySessions.length){el.innerHTML='<div style="padding:14px 16px;font-size:0.82em;color:var(--color-outline);text-align:center;">אין סשנים היום עדיין</div>';}
   else{todaySessions.slice().reverse().forEach(s=>{const item=document.createElement('div');item.className='session-item';item.innerHTML=`<div><div class="session-subject">${s.topicName}</div>${s.note?`<div style="font-size:0.75em;color:var(--color-outline);">${s.note}</div>`:''}</div><span class="session-dur">${fmtDuration(s.durationSec)}</span>`;el.appendChild(item);});}
   const ptSec=parallelTimers.reduce((a,pt)=>a+pt.elapsed+(pt.running&&pt.startTime?Math.floor((Date.now()-pt.startTime)/1000):0),0);
-  document.getElementById('timer-total-today').textContent=fmtDuration(todaySessions.reduce((a,s)=>a+s.durationSec,0)+ptSec);
+  document.getElementById('timer-total-today').textContent=fmtDuration(daySec(today)+ptSec);
 }
+function updateTodayTotal(){
+  const ptSec=parallelTimers.reduce((a,pt)=>a+pt.elapsed+(pt.running&&pt.startTime?Math.floor((Date.now()-pt.startTime)/1000):0),0);
+  document.getElementById('timer-total-today').textContent=fmtDuration(daySec(todayStr())+ptSec);
+}
+
+// ════ TICKER יחיד ════
+// ticker אחד בלבד, פעיל רק כשיש טיימר רץ ומסך שמציג שעון גלוי; כל tick מעדכן טקסט בלבד (בלי בנייה מחדש של DOM/רשימות)
+let _uiTickId=null,_tickDay='';
+function _anyTimerRunning(){return timerState.running||parallelTimers.some(p=>p.running);}
+function _tickVisible(){return !document.hidden&&(currentScreen==='timer'||currentScreen==='home');}
+function syncTicker(){
+  const need=_anyTimerRunning()&&_tickVisible();
+  if(need&&!_uiTickId){_tickDay=todayStr();_uiTickId=setInterval(uiTick,1000);}
+  else if(!need&&_uiTickId){clearInterval(_uiTickId);_uiTickId=null;}
+}
+function _liveSec(o){return o.elapsed+(o.running&&o.startTime?Math.floor((Date.now()-o.startTime)/1000):0);}
+function uiTick(){
+  if(!_anyTimerRunning()||!_tickVisible()){syncTicker();return;}
+  if(currentScreen==='timer'){
+    if(currentTimerTab!=='entry')return;
+    const day=todayStr();if(day!==_tickDay){_tickDay=day;renderTimerSessions();}
+    renderTimerClock();
+    document.querySelectorAll('#parallel-timers-container .pt-clock[data-pt]').forEach(el=>{const pt=parallelTimers.find(p=>p.id===el.dataset.pt);if(pt)el.textContent=fmtDuration(_liveSec(pt));});
+    updateTodayTotal();
+  }else{
+    const el=document.getElementById('home-atb-time');if(el)el.textContent=fmtDuration(_liveSec(timerState));
+    parallelTimers.forEach(pt=>{const e=document.getElementById('home-pt-time-'+pt.id);if(e)e.textContent=fmtDuration(_liveSec(pt));});
+  }
+}
+document.addEventListener('visibilitychange',()=>{syncTicker();if(_uiTickId)uiTick();});
 
 function renderTimerClock(){
   const sec=timerState.elapsed+(timerState.running&&timerState.startTime?Math.floor((Date.now()-timerState.startTime)/1000):0);
@@ -2399,40 +2504,42 @@ function timerStart(){
   document.getElementById('btn-timer-main-icon').innerHTML='<path d="M5.25 5.25A.75.75 0 016 4.5h12a.75.75 0 01.75.75v13.5a.75.75 0 01-.75.75H6a.75.75 0 01-.75-.75V5.25z"/>';
   document.getElementById('btn-timer-pause').disabled=false;
   document.getElementById('btn-timer-stop').disabled=false;
-  timerState.intervalId=setInterval(()=>renderTimerClock(),1000);
+  syncTicker();
 }
 
 function timerPause(){
   if(timerState.running){
     timerState.elapsed+=Math.floor((Date.now()-timerState.startTime)/1000);
-    timerState.startTime=null;timerState.running=false;clearInterval(timerState.intervalId);
+    timerState.startTime=null;timerState.running=false;syncTicker();
     document.getElementById('btn-pause-icon').innerHTML='<path d="M4.5 5.653c0-1.427 1.529-2.33 2.779-1.643l11.54 6.347c1.295.712 1.295 2.573 0 3.286L7.28 19.99c-1.25.687-2.779-.217-2.779-1.643V5.653z"/>';
     document.getElementById('btn-timer-pause').title='המשך';
   }else{
-    timerState.running=true;timerState.startTime=Date.now();
-    timerState.intervalId=setInterval(()=>renderTimerClock(),1000);
+    timerState.running=true;timerState.startTime=Date.now();syncTicker();
     document.getElementById('btn-pause-icon').innerHTML='<path d="M6.75 5.25a.75.75 0 00-.75.75v12c0 .414.336.75.75.75h2.5a.75.75 0 00.75-.75v-12a.75.75 0 00-.75-.75h-2.5zm7.5 0a.75.75 0 00-.75.75v12c0 .414.336.75.75.75h2.5a.75.75 0 00.75-.75v-12a.75.75 0 00-.75-.75h-2.5z"/>';
     document.getElementById('btn-timer-pause').title='השהה';
   }
 }
 
 async function timerStop(){
+  // עצירה אטומית: המצב נקרא ומאופס באופן סינכרוני לפני כל await, כך שלחיצה כפולה אינה שומרת פעמיים
   if(timerState.running){timerState.elapsed+=Math.floor((Date.now()-timerState.startTime)/1000);}
-  clearInterval(timerState.intervalId);
-  const dur=timerState.elapsed;
+  const dur=timerState.elapsed,stopped={topicId:timerState.topicId,topicName:timerState.topicName};
+  timerState={running:false,topicId:stopped.topicId,topicName:stopped.topicName,startTime:null,elapsed:0,intervalId:null};
+  syncTicker();
   if(dur>0){
-    timerData.sessions.push({id:uid(),topicId:timerState.topicId,topicName:timerState.topicName,date:todayStr(),durationSec:dur,note:''});
-    await saveTimer();
-    try{await Otzaria.call('notifications.showInApp',{message:`נשמר: ${fmtDuration(dur)} של ${timerState.topicName}`,type:'success'});}catch(e){}
+    timerData.sessions.push({id:uid(),topicId:stopped.topicId,topicName:stopped.topicName,date:todayStr(),durationSec:dur,note:''});
   }
-  const prev={id:timerState.topicId,name:timerState.topicName};
-  timerState={running:false,topicId:prev.id,topicName:prev.name,startTime:null,elapsed:0,intervalId:null};
+  const prev={id:stopped.topicId,name:stopped.topicName};
   document.getElementById('btn-timer-main').classList.remove('stop');
   document.getElementById('btn-timer-main-icon').innerHTML='<path d="M4.5 5.653c0-1.427 1.529-2.33 2.779-1.643l11.54 6.347c1.295.712 1.295 2.573 0 3.286L7.28 19.99c-1.25.687-2.779-.217-2.779-1.643V5.653z"/>';
   document.getElementById('btn-pause-icon').innerHTML='<path d="M6.75 5.25a.75.75 0 00-.75.75v12c0 .414.336.75.75.75h2.5a.75.75 0 00.75-.75v-12a.75.75 0 00-.75-.75h-2.5zm7.5 0a.75.75 0 00-.75.75v12c0 .414.336.75.75.75h2.5a.75.75 0 00.75-.75v-12a.75.75 0 00-.75-.75h-2.5z"/>';
   document.getElementById('btn-timer-pause').disabled=true;document.getElementById('btn-timer-pause').title='השהה';
   document.getElementById('btn-timer-stop').disabled=true;
   renderTimerEntry();
+  if(dur>0){
+    await saveTimer();
+    try{await Otzaria.call('notifications.showInApp',{message:`נשמר: ${fmtDuration(dur)} של ${stopped.topicName}`,type:'success'});}catch(e){}
+  }
 }
 
 // ── Graph ──
@@ -2475,7 +2582,7 @@ function renderTimerGraph(){
   const body=document.getElementById('timer-graph-body');body.innerHTML='';
   if(graphMode==='day'){
     const today=todayStr();
-    const days=[];for(let i=6;i>=0;i--){const d=new Date();d.setDate(d.getDate()-i);const ds=d.toISOString().slice(0,10);days.push({date:ds,label:`${d.getDate()}/${d.getMonth()+1}`,total:(timerData.sessions||[]).filter(s=>s.date===ds).reduce((a,s)=>a+s.durationSec,0),isActive:ds===today});}
+    const days=[];for(let i=6;i>=0;i--){const d=new Date();d.setDate(d.getDate()-i);const ds=localDateStr(d);days.push({date:ds,label:`${d.getDate()}/${d.getMonth()+1}`,total:daySec(ds),isActive:ds===today});}
     const chartWrap=document.createElement('div');chartWrap.className='chart-wrap';
     chartWrap.innerHTML='<div class="chart-title">לימוד יומי — 7 ימים אחרונים</div>';
     const svgWrap=document.createElement('div');svgWrap.className='chart-svg-wrap';
@@ -2483,23 +2590,22 @@ function renderTimerGraph(){
     chartWrap.appendChild(svgWrap);body.appendChild(chartWrap);
     // Per-topic today
     const tb=document.createElement('div');tb.className='chart-wrap';tb.innerHTML='<div class="chart-title">לפי נושא — היום</div>';
-    const todaySess=(timerData.sessions||[]).filter(s=>s.date===today);
-    const todayTotal=todaySess.reduce((a,s)=>a+s.durationSec,0);
-    if(!todaySess.length){tb.innerHTML+='<div style="font-size:0.82em;color:var(--color-outline);text-align:center;padding:10px 0;">אין סשנים היום</div>';}
-    else{const byTopic={};todaySess.forEach(s=>{byTopic[s.topicName]=(byTopic[s.topicName]||0)+s.durationSec;});Object.entries(byTopic).sort((a,b)=>b[1]-a[1]).forEach(([name,sec])=>{const topic=(timerData.topics||[]).find(t=>t.name===name);const goalSec=topic?.dailyGoalMin?topic.dailyGoalMin*60:0;const goalPct=goalSec?Math.min(100,Math.round(sec/goalSec*100)):null;const item=document.createElement('div');item.className='topic-progress-item';item.innerHTML=`<div class="topic-progress-bar-wrap"><div style="display:flex;justify-content:space-between;"><span style="font-weight:700;">${name}</span><span style="color:var(--color-primary);font-weight:700;">${fmtDuration(sec)}</span></div>${goalPct!==null?`<div class="topic-progress-bar-bg"><div class="topic-progress-bar-fill" style="width:${goalPct}%"></div></div><div style="font-size:0.72em;color:var(--color-outline);margin-top:2px;">${goalPct}% מהיעד היומי</div>`:''}</div>`;tb.appendChild(item);});}
+    const todayByTopic=dayTopicsByName(today,{});
+    if(!Object.keys(todayByTopic).length){tb.innerHTML+='<div style="font-size:0.82em;color:var(--color-outline);text-align:center;padding:10px 0;">אין סשנים היום</div>';}
+    else{const byTopic=todayByTopic;Object.entries(byTopic).sort((a,b)=>b[1]-a[1]).forEach(([name,sec])=>{const topic=(timerData.topics||[]).find(t=>t.name===name);const goalSec=topic?.dailyGoalMin?topic.dailyGoalMin*60:0;const goalPct=goalSec?Math.min(100,Math.round(sec/goalSec*100)):null;const item=document.createElement('div');item.className='topic-progress-item';item.innerHTML=`<div class="topic-progress-bar-wrap"><div style="display:flex;justify-content:space-between;"><span style="font-weight:700;">${name}</span><span style="color:var(--color-primary);font-weight:700;">${fmtDuration(sec)}</span></div>${goalPct!==null?`<div class="topic-progress-bar-bg"><div class="topic-progress-bar-fill" style="width:${goalPct}%"></div></div><div style="font-size:0.72em;color:var(--color-outline);margin-top:2px;">${goalPct}% מהיעד היומי</div>`:''}</div>`;tb.appendChild(item);});}
     body.appendChild(tb);
   }else{
     const now=new Date();
-    const weeks=[];for(let w=7;w>=0;w--){const ws=new Date(now);ws.setDate(now.getDate()-now.getDay()-w*7);const dates=[];for(let d=0;d<7;d++){const dd=new Date(ws);dd.setDate(ws.getDate()+d);dates.push(dd.toISOString().slice(0,10));}const total=dates.reduce((a,d)=>a+(timerData.sessions||[]).filter(s=>s.date===d).reduce((b,s)=>b+s.durationSec,0),0);weeks.push({dates,total,label:`${ws.getDate()}/${ws.getMonth()+1}`,isActive:w===0});}
+    const weeks=[];for(let w=7;w>=0;w--){const ws=new Date(now);ws.setDate(now.getDate()-now.getDay()-w*7);const dates=[];for(let d=0;d<7;d++){const dd=new Date(ws);dd.setDate(ws.getDate()+d);dates.push(localDateStr(dd));}const total=dates.reduce((a,d)=>a+daySec(d),0);weeks.push({dates,total,label:`${ws.getDate()}/${ws.getMonth()+1}`,isActive:w===0});}
     const chartWrap=document.createElement('div');chartWrap.className='chart-wrap';chartWrap.innerHTML='<div class="chart-title">לימוד שבועי — 8 שבועות אחרונים</div>';
     const svgWrap=document.createElement('div');svgWrap.className='chart-svg-wrap';svgWrap.appendChild(buildBarChart(weeks,'label','total','hr'));
     chartWrap.appendChild(svgWrap);body.appendChild(chartWrap);
     // Per-topic this week
     const tb=document.createElement('div');tb.className='chart-wrap';tb.innerHTML='<div class="chart-title">לפי נושא — השבוע</div>';
     const thisWeek=weeks[weeks.length-1].dates;
-    const weekSess=(timerData.sessions||[]).filter(s=>thisWeek.includes(s.date));
-    if(!weekSess.length){tb.innerHTML+='<div style="font-size:0.82em;color:var(--color-outline);text-align:center;padding:10px 0;">אין סשנים השבוע</div>';}
-    else{const byTopic={};weekSess.forEach(s=>{byTopic[s.topicName]=(byTopic[s.topicName]||0)+s.durationSec;});Object.entries(byTopic).sort((a,b)=>b[1]-a[1]).forEach(([name,sec])=>{const topic=(timerData.topics||[]).find(t=>t.name===name);const goalSec=topic?.weeklyGoalMin?topic.weeklyGoalMin*60:0;const goalPct=goalSec?Math.min(100,Math.round(sec/goalSec*100)):null;const item=document.createElement('div');item.className='topic-progress-item';item.innerHTML=`<div class="topic-progress-bar-wrap"><div style="display:flex;justify-content:space-between;"><span style="font-weight:700;">${name}</span><span style="color:var(--color-primary);font-weight:700;">${fmtDuration(sec)}</span></div>${goalPct!==null?`<div class="topic-progress-bar-bg"><div class="topic-progress-bar-fill" style="width:${goalPct}%"></div></div><div style="font-size:0.72em;color:var(--color-outline);margin-top:2px;">${goalPct}% מהיעד השבועי</div>`:''}</div>`;tb.appendChild(item);});}
+    const weekByTopic={};thisWeek.forEach(d=>dayTopicsByName(d,weekByTopic));
+    if(!Object.keys(weekByTopic).length){tb.innerHTML+='<div style="font-size:0.82em;color:var(--color-outline);text-align:center;padding:10px 0;">אין סשנים השבוע</div>';}
+    else{const byTopic=weekByTopic;Object.entries(byTopic).sort((a,b)=>b[1]-a[1]).forEach(([name,sec])=>{const topic=(timerData.topics||[]).find(t=>t.name===name);const goalSec=topic?.weeklyGoalMin?topic.weeklyGoalMin*60:0;const goalPct=goalSec?Math.min(100,Math.round(sec/goalSec*100)):null;const item=document.createElement('div');item.className='topic-progress-item';item.innerHTML=`<div class="topic-progress-bar-wrap"><div style="display:flex;justify-content:space-between;"><span style="font-weight:700;">${name}</span><span style="color:var(--color-primary);font-weight:700;">${fmtDuration(sec)}</span></div>${goalPct!==null?`<div class="topic-progress-bar-bg"><div class="topic-progress-bar-fill" style="width:${goalPct}%"></div></div><div style="font-size:0.72em;color:var(--color-outline);margin-top:2px;">${goalPct}% מהיעד השבועי</div>`:''}</div>`;tb.appendChild(item);});}
     body.appendChild(tb);
   }
 }
@@ -2567,25 +2673,26 @@ function parallelTimerToggle(ptId){
   const pt=parallelTimers.find(p=>p.id===ptId);if(!pt)return;
   if(pt.running){
     pt.elapsed+=Math.floor((Date.now()-pt.startTime)/1000);
-    pt.startTime=null;pt.running=false;clearInterval(pt.intervalId);pt.intervalId=null;
+    pt.startTime=null;pt.running=false;
   }else{
     pt.running=true;pt.startTime=Date.now();
-    pt.intervalId=setInterval(()=>{renderParallelTimers();renderTimerSessions();},1000);
   }
+  syncTicker();
   renderParallelTimers();
 }
 async function parallelTimerStop(ptId){
+  // עצירה אטומית לפי מזהה: הטיימר מוסר מהמערך סינכרונית לפני ה-await (אין index ישן, ולחיצה כפולה לא שומרת פעמיים)
   const idx=parallelTimers.findIndex(p=>p.id===ptId);if(idx===-1)return;
   const pt=parallelTimers[idx];
-  if(pt.running){pt.elapsed+=Math.floor((Date.now()-pt.startTime)/1000);}
-  clearInterval(pt.intervalId);
+  if(pt.running){pt.elapsed+=Math.floor((Date.now()-pt.startTime)/1000);pt.running=false;pt.startTime=null;}
+  parallelTimers.splice(idx,1);
+  syncTicker();
+  if(pt.elapsed>0)timerData.sessions.push({id:uid(),topicId:pt.topicId,topicName:pt.topicName||'ללא נושא',date:todayStr(),durationSec:pt.elapsed,note:''});
+  renderParallelTimers();renderTimerSessions();
   if(pt.elapsed>0){
-    timerData.sessions.push({id:uid(),topicId:pt.topicId,topicName:pt.topicName||'ללא נושא',date:todayStr(),durationSec:pt.elapsed,note:''});
     await saveTimer();
     try{await Otzaria.call('notifications.showInApp',{message:`נשמר: ${fmtDuration(pt.elapsed)} של ${pt.topicName||'ללא נושא'}`,type:'success'});}catch(e){}
   }
-  parallelTimers.splice(idx,1);
-  renderParallelTimers();renderTimerSessions();
 }
 function renderParallelTimers(){
   const cont=document.getElementById('parallel-timers-container');if(!cont)return;cont.innerHTML='';
@@ -2596,7 +2703,7 @@ function renderParallelTimers(){
     const playIcon='<path d="M4.5 5.653c0-1.427 1.529-2.33 2.779-1.643l11.54 6.347c1.295.712 1.295 2.573 0 3.286L7.28 19.99c-1.25.687-2.779-.217-2.779-1.643V5.653z"/>';
     const pauseIcon='<path d="M6.75 5.25a.75.75 0 00-.75.75v12c0 .414.336.75.75.75h2.5a.75.75 0 00.75-.75v-12a.75.75 0 00-.75-.75h-2.5zm7.5 0a.75.75 0 00-.75.75v12c0 .414.336.75.75.75h2.5a.75.75 0 00.75-.75v-12a.75.75 0 00-.75-.75h-2.5z"/>';
     const stopIcon='<path d="M5.25 5.25A.75.75 0 016 4.5h12a.75.75 0 01.75.75v13.5a.75.75 0 01-.75.75H6a.75.75 0 01-.75-.75V5.25z"/>';
-    row.innerHTML=`<select class="input" style="flex:1;padding:5px 8px;font-size:0.8em;" onchange="ptSetTopic('${pt.id}',this.value)"><option value="">בחר נושא</option>${topicOpts}</select><span class="pt-clock">${fmtDuration(sec)}</span><button class="btn-timer-side" style="width:36px;height:36px;" onclick="parallelTimerToggle('${pt.id}')" title="${pt.running?'השהה':'הפעל'}"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">${pt.running?pauseIcon:playIcon}</svg></button><button class="btn-timer-side" style="width:36px;height:36px;border-color:var(--color-error);" onclick="parallelTimerStop('${pt.id}')" title="עצור ושמור"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">${stopIcon}</svg></button>`;
+    row.innerHTML=`<select class="input" style="flex:1;padding:5px 8px;font-size:0.8em;" onchange="ptSetTopic('${pt.id}',this.value)"><option value="">בחר נושא</option>${topicOpts}</select><span class="pt-clock" data-pt="${pt.id}">${fmtDuration(sec)}</span><button class="btn-timer-side" style="width:36px;height:36px;" onclick="parallelTimerToggle('${pt.id}')" title="${pt.running?'השהה':'הפעל'}"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">${pt.running?pauseIcon:playIcon}</svg></button><button class="btn-timer-side" style="width:36px;height:36px;border-color:var(--color-error);" onclick="parallelTimerStop('${pt.id}')" title="עצור ושמור"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">${stopIcon}</svg></button>`;
     cont.appendChild(row);
   });
 }
@@ -2900,7 +3007,11 @@ async function importData(event){const file=event.target.files[0];if(!file)retur
     try{await Otzaria.call('notifications.showInApp',{message:`גיבוי נטען בהצלחה! ${planCount} תוכניות · ${sessionCount} סשנים · ${topicCount} נושאים`,type:'success'});}catch(e){}goScreen(currentScreen);}catch(e){try{await Otzaria.call('notifications.showInApp',{message:'שגיאה בטעינת קובץ הגיבוי — בדוק שהקובץ תקין',type:'error'});}catch(ee){}}event.target.value='';}
 
 // ════ DIALOG HELPERS ════
-function closeDialog(id){document.getElementById(id).classList.remove('open');}
+function closeDialog(id){
+  document.getElementById(id).classList.remove('open');
+  if(id==='txt-import-dialog')releaseTxtImport();
+  else if(id==='pdf-import-dialog')releasePdfImport();
+}
 document.querySelectorAll('.dialog').forEach(d=>{d.addEventListener('click',e=>{if(e.target===d)d.classList.remove('open');});});
 
 // ════ BOOT ════
