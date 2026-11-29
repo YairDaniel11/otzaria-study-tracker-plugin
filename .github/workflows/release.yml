@@ -30,6 +30,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Regression tests (node, no dependencies)
+        run: node tests/core.test.cjs
+
       - name: Read version from manifest
         id: v
         run: |
