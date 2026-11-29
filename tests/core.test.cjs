@@ -3,9 +3,11 @@
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert');
 const html=fs.readFileSync(require('node:path').join(__dirname,'..','src','index.html'),'utf8');
 const scripts=[...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m=>m[1]);
-const src=scripts.join('\n').replace(/\r\n/g,'\n');
-// 0) תקינות תחבירית של כל הסקריפט הפנימי
-new vm.Script(src);
+const coreSrc=fs.readFileSync(require('node:path').join(__dirname,'..','src','core.js'),'utf8').replace(/\r\n/g,'\n');
+const indexSrc=scripts.join('\n').replace(/\r\n/g,'\n');
+const src=coreSrc+'\n'+indexSrc;
+// 0) תקינות תחבירית של core.js ושל הסקריפט הפנימי, וגם של השניים יחד (אותו scope גלובלי)
+new vm.Script(coreSrc);new vm.Script(indexSrc);new vm.Script(src);
 
 function extractFn(name){
   const re=new RegExp('^(?:async )?function '+name+'\\b[\\s\\S]*?\\n}\\n','m');
@@ -14,7 +16,9 @@ function extractFn(name){
 function extractLine(re){const m=src.match(re);assert(m,'line not found: '+re);return m[0];}
 
 let passed=0;
-function test(name,fn){fn();passed++;console.log('ok - '+name);}
+const _queue=[];
+function test(name,fn){_queue.push([name,fn]);}
+async function runAll(){for(const [name,fn] of _queue){await fn();passed++;console.log('ok - '+name);}console.log('\n'+passed+' tests passed');}
 
 // ── T15: getEffectiveStudyOffset מול מימוש ייחוס (לולאה יום־יום) ──
 const settings={excludeFriday:false,excludeShabbat:false};
@@ -90,7 +94,7 @@ test('parallelTimerStop is atomic: double stop saves once',async()=>{
   const saved=[];let resolveSave;
   const c=vm.createContext({Date,Math,timerData:{sessions:[]},parallelTimers:[{id:'a',topicId:'t',topicName:'T',elapsed:30,running:false,startTime:null}],
     uid:()=>'x'+Math.random(),todayStr:()=>'2026-11-29',syncTicker(){},renderParallelTimers(){},renderTimerSessions(){},fmtDuration:String,
-    saveTimer:()=>new Promise(r=>{saved.push(1);resolveSave=r;}),Otzaria:{call:async()=>({})}});
+    saveTimer:()=>new Promise(r=>{saved.push(1);resolveSave=r;}),persistActive:async()=>{},Otzaria:{call:async()=>({})}});
   vm.runInContext(extractFn('parallelTimerStop'),c);
   const p1=c.parallelTimerStop('a'),p2=c.parallelTimerStop('a');
   await p2;resolveSave();await p1;
@@ -119,4 +123,6 @@ test('getLibIndex shares one request and does not cache failures',async()=>{
   await c.getLibIndex();assert.strictEqual(calls,2,'cached after success');
 });
 
-console.log(`\n${passed} tests passed`);
+require('./extra.test.cjs')({test,assert,vm,fs,coreSrc,indexSrc,html,extractFn});
+
+runAll().catch(e=>{console.error(e);process.exit(1);});
