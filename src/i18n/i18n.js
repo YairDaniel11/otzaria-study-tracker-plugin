@@ -32,6 +32,7 @@
   var dir  = 'rtl';
   var observer = null;
   var auto = true;
+  var langListener = false;
 
   /* תגיות שאין לגעת בתוכן שלהן */
   var SKIP_TAGS = { SCRIPT: 1, STYLE: 1, TEXTAREA: 1, CODE: 1, PRE: 1 };
@@ -89,6 +90,16 @@
 
   /* ── מצב אוטומטי: אטריביוטים גלויים ── */
   var ATTRS = ['placeholder', 'title', 'aria-label', 'alt'];
+  /* אלמנט בודד בלבד — בלי סריקת תת-עץ (לשינוי אטריביוט נקודתי) */
+  function translateElAttrs(el) {
+    if (!dict || !el || el.nodeType !== 1) return;
+    if (el.closest && el.closest('[data-i18n-skip]')) return;
+    ATTRS.forEach(function (a) {
+      if (!el.hasAttribute(a)) return;
+      var v = el.getAttribute(a), tr = v && lookup(v.trim());
+      if (tr !== null && tr !== undefined && tr !== false) el.setAttribute(a, tr);
+    });
+  }
   function translateAttrs(root) {
     if (!dict) return;
     ATTRS.forEach(function (a) {
@@ -129,36 +140,73 @@
     if (auto) { translateTextNodes(root); translateAttrs(root); }
   }
 
-  /* עוקב אחרי תוכן שנוצר דינמית */
+  /* עוקב אחרי תוכן שנוצר דינמית.
+     כל המוטציות שמגיעות עד הפריים הבא נצברות בתור אחד (גם כשכבר מתוזמן
+     עיבוד), שורשים חופפים מנוכים, שינוי אטריביוט מטופל על האלמנט עצמו,
+     וטקסט שהשתנה (characterData) מטופל בצומת עצמו. */
+  var queue = [], scheduled = false;
+  function flushQueue() {
+    scheduled = false;
+    var recs = queue; queue = [];
+    if (!dict || !observer) return;
+    var roots = [], attrEls = [], textNodes = [], seenAttr = [], seenText = [];
+    recs.forEach(function (m) {
+      if (m.type === 'childList') {
+        m.addedNodes && m.addedNodes.forEach(function (n) {
+          if (n.nodeType === 1) roots.push(n);
+          else if (n.nodeType === 3) textNodes.push(n);
+        });
+      } else if (m.type === 'characterData') {
+        if (m.target) textNodes.push(m.target);
+      } else if (m.type === 'attributes') {
+        if (m.target) attrEls.push(m.target);
+      }
+    });
+    // ניכוי שורשים חופפים והסרת צמתים שכבר אינם בדף
+    roots = roots.filter(function (r) { return r.isConnected !== false; });
+    roots = roots.filter(function (r, i) {
+      for (var j = 0; j < roots.length; j++) {
+        if (j !== i && roots[j] !== r && roots[j].contains(r)) return false;
+        if (j < i && roots[j] === r) return false;
+      }
+      return true;
+    });
+    function inRoots(n) {
+      for (var j = 0; j < roots.length; j++) if (roots[j].contains(n)) return true;
+      return false;
+    }
+    observer.disconnect();
+    try {
+      roots.forEach(function (n) { applyMarked(n); translateTextNodes(n); translateAttrs(n); translateElAttrs(n); });
+      textNodes.forEach(function (n) {
+        if (seenText.indexOf(n) !== -1 || n.isConnected === false || inRoots(n)) return;
+        seenText.push(n);
+        var raw = n.nodeValue, tr = raw && raw.trim() && lookup(raw.trim());
+        if (tr === null || tr === undefined || tr === false || skipNode(n)) return;
+        n.nodeValue = raw.match(/^s*/)[0] + tr + raw.match(/s*$/)[0];
+      });
+      attrEls.forEach(function (el) {
+        if (seenAttr.indexOf(el) !== -1 || el.isConnected === false || inRoots(el)) return;
+        seenAttr.push(el); translateElAttrs(el);
+      });
+    } finally { connect(); }
+  }
+  function connect() {
+    if (!observer) return;
+    observer.observe(document.body, {
+      childList: true, subtree: true, characterData: true,
+      attributes: true, attributeFilter: ATTRS
+    });
+  }
   function startObserver() {
     if (observer || !dict || !auto || !global.MutationObserver) return;
-    var pending = false;
     observer = new MutationObserver(function (muts) {
-      if (pending) return;
-      pending = true;
-      // איגוד עדכונים לפריים אחד — כדי לא לרוץ על כל שינוי קטן
-      requestAnimationFrame(function () {
-        pending = false;
-        observer.disconnect();
-        muts.forEach(function (m) {
-          m.addedNodes && m.addedNodes.forEach(function (n) {
-            if (n.nodeType === 1) { applyMarked(n); translateTextNodes(n); translateAttrs(n); }
-            else if (n.nodeType === 3 && n.parentElement) translateTextNodes(n.parentElement);
-          });
-          // אטריביוט שנקבע בזמן ריצה (placeholder, title) — היה
-          // נשאר בעברית, כי המעקב הקודם ניטר רק צמתים שנוספו
-          if (m.type === 'attributes' && m.target) translateAttrs(m.target.parentElement || m.target);
-        });
-        connect();
-      });
+      for (var i = 0; i < muts.length; i++) queue.push(muts[i]);
+      if (scheduled) return;
+      scheduled = true;
+      requestAnimationFrame(flushQueue);
     });
     connect();
-    function connect() {
-      observer.observe(document.body, {
-        childList: true, subtree: true, characterData: true,
-        attributes: true, attributeFilter: ATTRS
-      });
-    }
   }
 
   function setLanguage(language, textDirection) {
@@ -187,12 +235,13 @@
     setLanguage(language, app.textDirection);
 
     // עדכון חי בשינוי שפה (דורש events.subscribe:settings.changed)
-    if (global.Otzaria && typeof global.Otzaria.on === 'function') {
+    if (!langListener && global.Otzaria && typeof global.Otzaria.on === 'function') {
+      langListener = true;
       global.Otzaria.on('settings.changed', function (data) {
         if (!data || data.key !== 'key-settings-language') return;
         global.Otzaria.call('app.getLocale').then(function (res) {
           if (res && res.success && res.data) {
-            if (observer) { observer.disconnect(); observer = null; }
+            if (observer) { observer.disconnect(); observer = null; queue = []; }
             setLanguage(res.data.language, res.data.textDirection);
           }
         });
@@ -205,7 +254,10 @@
      המנוע נטען לפני otzaria_plugin.js, ולכן בדיקה חד-פעמית של
      window.Otzaria תיכשל תמיד והתרגום לא יופעל. כאן ממתינים
      שהגשר יופיע, ואם ה-boot כבר חלף — נשלפת השפה ישירות. */
+  var autoStarted = false;
   function autoInit(maxWaitMs) {
+    if (autoStarted) return;
+    autoStarted = true;
     var waited = 0, step = 50;
     var booted = false;
 
