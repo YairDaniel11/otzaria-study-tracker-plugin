@@ -3012,7 +3012,7 @@ function closeDialog(id){
   if(id==='txt-import-dialog')releaseTxtImport();
   else if(id==='pdf-import-dialog')releasePdfImport();
 }
-document.querySelectorAll('.dialog').forEach(d=>{d.addEventListener('click',e=>{if(e.target===d)d.classList.remove('open');});});
+document.querySelectorAll('.dialog').forEach(d=>{d.addEventListener('click',e=>{if(e.target===d)closeDialog(d.id);});});
 
 // ════ BOOT ════
 Otzaria.on('plugin.boot',async function(payload){
